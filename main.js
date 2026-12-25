@@ -7,10 +7,11 @@ const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('crypto');
+const dns = require('dns').promises;
 const PORT = process.env.PORT || (5000 + Math.floor(Math.random() * 1000));
 const os=require('os');
 
-const devicename= os.hostname();
+const devicename = os.hostname();
 
 function getLanIp() {
     const interfaces = os.networkInterfaces();
@@ -27,8 +28,6 @@ function getLanIp() {
 let win;
 let port;
 let ip;
-let received=0;
-let totalsize;
 
 //buffer pending devices
 
@@ -38,6 +37,27 @@ let windowReady = false;
 let pendingFolders = new Map();
 let folderPreviewCounter = 0;
 const incomingTransfers = new Map();
+const knownDevices = new Map();
+
+function sendToRenderer(channel, ...args) {
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send(channel, ...args);
+    }
+}
+
+function normalizeAddress(address) {
+    return address && address.startsWith('::ffff:') ? address.slice(7) : address;
+}
+
+function rememberDevice(ip, port, name) {
+    const device = { ip, port, name: name || ip };
+    const key = `${ip}:${port}`;
+    const previous = knownDevices.get(key);
+    if (previous && previous.name === device.name) return;
+    knownDevices.set(key, device);
+    if (windowReady) sendToRenderer("device-found", device.ip, device.port, device.name);
+    else pendingDevices.push(device);
+}
 
 
 
@@ -46,7 +66,7 @@ const incomingTransfers = new Map();
 //register and discover devices
 
 bonjour.publish({
-    name:devicename+Date.now(),
+    name: devicename,
     type:"fileshare",
     port:PORT
 });
@@ -54,7 +74,7 @@ bonjour.publish({
 bonjour.find({ type: "fileshare" }, (service) => {
     if (service.port === PORT){
         if (windowReady && win) {
-            win.webContents.send('my-port', PORT, getLanIp());
+            win.webContents.send('my-port', PORT, getLanIp(), devicename);
         }
         return;
     }
@@ -62,13 +82,7 @@ bonjour.find({ type: "fileshare" }, (service) => {
     const ip = (service.addresses || []).find(a => net.isIPv4(a));
     if (!ip) return;
 
-    const device = { ip, port: service.port };
-
-    if (windowReady && win) {
-        win.webContents.send("device-found", device.ip, device.port);
-    } else {
-        pendingDevices.push(device); // buffer it
-    }
+    rememberDevice(ip, service.port, service.name);
 });
 
 
@@ -91,8 +105,57 @@ const server = net.createServer((socket) => {
     let metadata;
     let transferState;
     let headerParsed = false;
+    let fileSettled = false;
+    let fileReceivedBytes = 0;
+    let destination;
+
+    function respond(ok, error) {
+        const response = Buffer.from(JSON.stringify({ ok, error }));
+        const header = Buffer.alloc(4);
+        header.writeUInt32BE(response.length);
+        socket.end(Buffer.concat([header, response]));
+    }
+
+    function settleFile(ok, error) {
+        if (fileSettled) return;
+        fileSettled = true;
+        if (!ok && transferState) transferState.failedFiles += 1;
+        if (!ok && destination) {
+            const removePartialFile = () => {
+                fs.unlink(destination, unlinkError => {
+                    if (unlinkError && unlinkError.code !== 'ENOENT') {
+                        sendToRenderer('transfer-error', `Could not remove incomplete file ${path.basename(destination)}: ${unlinkError.message}`);
+                    }
+                });
+            };
+            if (filestream && !filestream.closed) filestream.once('close', removePartialFile);
+            else removePartialFile();
+        }
+        const relativePath = metadata.relativePath || metadata.name;
+        sendToRenderer('transfer-file-result', {
+            transferId: metadata.transferId,
+            relativePath,
+            status: ok ? 'success' : 'failed',
+            error: error ? error.message : null
+        });
+
+        if (transferState) {
+            transferState.completedFiles += 1;
+            if (transferState.completedFiles === transferState.fileCount && !transferState.completionNotified) {
+                transferState.completionNotified = true;
+                sendToRenderer('transfer-complete', {
+                    transferId: metadata.transferId,
+                    failedCount: transferState.failedFiles,
+                    fileCount: transferState.fileCount
+                });
+                incomingTransfers.delete(metadata.transferId);
+            }
+        }
+        respond(ok, error ? error.message : null);
+    }
 
     socket.on('data', (chunk) => {
+        if (fileSettled) return;
         incoming = Buffer.concat([incoming, chunk]);
 
         if (!headerParsed) {
@@ -108,63 +171,87 @@ const server = net.createServer((socket) => {
                 return;
             }
 
-            headerParsed = true;
-            let destination;
-            if (typeof metadata.folderName === 'string' && metadata.folderName) {
-                const folderName = path.basename(metadata.folderName).replace(/[^a-zA-Z0-9_. -]/g, '_');
-                const safeRelativePath = (metadata.relativePath || metadata.name)
-                    .replace(/\\/g, '/')
-                    .split('/')
-                    .filter(part => part && part !== '..' && part !== '.' && !part.includes(':'))
-                    .join(path.sep);
-                destination = path.join(process.cwd(), `received_${folderName}`, safeRelativePath);
-                fs.mkdirSync(path.dirname(destination), { recursive: true });
-            } else {
-                destination = path.join(process.cwd(), "received_" + path.basename(metadata.name));
+            if (metadata.control === 'transfer-complete') {
+                const transfer = incomingTransfers.get(metadata.transferId);
+                if (transfer && !transfer.completionNotified) {
+                    transfer.completionNotified = true;
+                    sendToRenderer('transfer-complete', {
+                        transferId: metadata.transferId,
+                        failedCount: metadata.failedCount || transfer.failedFiles,
+                        fileCount: transfer.fileCount
+                    });
+                }
+                incomingTransfers.delete(metadata.transferId);
+                socket.end();
+                return;
             }
-
-            filestream = fs.createWriteStream(destination);
-            filestream.once('error', error => {
-                win.webContents.send('transfer-error', `Could not save received file: ${error.message}`);
-                socket.destroy();
-            });
+            headerParsed = true;
             const transferId = metadata.transferId;
             transferState = incomingTransfers.get(transferId);
+            const sourceIp = normalizeAddress(socket.remoteAddress);
             if (!transferState) {
                 transferState = {
                     totalBytes: metadata.totalBytes || metadata.size,
                     receivedBytes: 0,
                     fileCount: metadata.fileCount || 1,
-                    completedFiles: 0
+                    completedFiles: 0,
+                    failedFiles: 0
                 };
                 incomingTransfers.set(transferId, transferState);
-                win.webContents.send('transfer-start', {
+                sendToRenderer('transfer-start', {
                     transferId,
-                    label: metadata.folderName || metadata.name,
+                    label: metadata.label || metadata.folderName || metadata.name,
                     folderName: metadata.folderName || null,
                     totalBytes: transferState.totalBytes,
-                    files: null
+                    fileCount: transferState.fileCount,
+                    files: null,
+                    direction: 'received',
+                    peerName: metadata.senderName || sourceIp,
+                    peerIp: sourceIp
                 });
             }
-            win.webContents.send('transfer-file', {
+            sendToRenderer('transfer-file', {
                 transferId,
                 relativePath: metadata.relativePath || metadata.name,
                 size: metadata.size
             });
-            filestream.once('finish', () => {
-                transferState.completedFiles += 1;
-                if (transferState.completedFiles === transferState.fileCount) {
-                    win.webContents.send('transfer-complete', transferId);
-                    incomingTransfers.delete(transferId);
+            try {
+                const safeName = path.basename(metadata.name || 'received-file');
+                if (typeof metadata.folderName === 'string' && metadata.folderName) {
+                    const folderName = path.basename(metadata.folderName).replace(/[^a-zA-Z0-9_. -]/g, '_');
+                    const safeRelativePath = String(metadata.relativePath || safeName)
+                        .replace(/\\/g, '/')
+                        .split('/')
+                        .filter(part => part && part !== '..' && part !== '.' && !part.includes(':'))
+                        .join(path.sep);
+                    destination = path.join(process.cwd(), `received_${folderName}`, safeRelativePath);
+                    fs.mkdirSync(path.dirname(destination), { recursive: true });
+                } else {
+                    destination = path.join(process.cwd(), `received_${safeName}`);
                 }
-            });
+
+                filestream = fs.createWriteStream(destination);
+                filestream.once('error', error => {
+                    settleFile(false, error);
+                });
+                filestream.once('finish', () => settleFile(true));
+            } catch (error) {
+                settleFile(false, error);
+                return;
+            }
             incoming = incoming.subarray(4 + headerLength);
         }
 
-        if (headerParsed && incoming.length > 0) {
-            filestream.write(incoming);
-            transferState.receivedBytes += incoming.length;
-            win.webContents.send('transfer-progress', {
+        if (headerParsed && incoming.length > 0 && filestream && !fileSettled) {
+            const chunkToWrite = incoming;
+            fileReceivedBytes += chunkToWrite.length;
+            const canContinue = filestream.write(chunkToWrite);
+            if (!canContinue) {
+                socket.pause();
+                filestream.once('drain', () => socket.resume());
+            }
+            transferState.receivedBytes += chunkToWrite.length;
+            sendToRenderer('transfer-progress', {
                 transferId: metadata.transferId,
                 transferredBytes: transferState.receivedBytes,
                 totalBytes: transferState.totalBytes
@@ -174,11 +261,27 @@ const server = net.createServer((socket) => {
     });
 
     socket.on('end', () => {
-        if (filestream) filestream.end();
+        if (!filestream || fileSettled) return;
+        if (fileReceivedBytes !== Number(metadata.size)) {
+            filestream.destroy(new Error(`Expected ${metadata.size} bytes but received ${fileReceivedBytes}`));
+            return;
+        }
+        filestream.end();
     });
 
     socket.on('error', (error) => {
-        win.webContents.send('transfer-error', `Transfer error: ${error.message}`);
+        if (!fileSettled && metadata && filestream) {
+            settleFile(false, error);
+            filestream.destroy();
+        } else {
+            sendToRenderer('transfer-error', `Transfer error: ${error.message}`);
+        }
+    });
+
+    socket.on('close', () => {
+        if (!fileSettled && filestream && !socket.readableEnded) {
+            filestream.destroy(new Error('Connection closed before the file finished'));
+        }
     });
 
 });
@@ -195,8 +298,16 @@ function sendfile(ip, port, filepath, totalsize, transferInfo) {
     client.setNoDelay(true);
 
     return new Promise((resolve, reject) => {
-        let transferredBytes = 0;
-        let streamEnded = false;
+        let response = Buffer.alloc(0);
+        let readStream;
+        let settled = false;
+        const fail = error => {
+            if (settled) return;
+            settled = true;
+            if (readStream) readStream.destroy();
+            client.destroy();
+            reject(error);
+        };
 
         client.connect(port, ip, () => {
             const metadata = Buffer.from(JSON.stringify({
@@ -206,37 +317,80 @@ function sendfile(ip, port, filepath, totalsize, transferInfo) {
                 totalBytes: transferInfo.totalBytes,
                 fileCount: transferInfo.fileCount,
                 folderName: transferInfo.folderName,
-                relativePath: transferInfo.relativePath
+                relativePath: transferInfo.relativePath,
+                senderName: devicename,
+                label: transferInfo.label
             }));
             const header = Buffer.alloc(4);
             header.writeUInt32BE(metadata.length);
 
+            client.cork();
             client.write(header);
             client.write(metadata);
+            client.uncork();
 
-            const readStream = fs.createReadStream(filepath, { highWaterMark: 1024 * 1024 });
+            readStream = fs.createReadStream(filepath, { highWaterMark: 1024 * 1024 });
             readStream.on('data', chunk => {
-                transferredBytes += chunk.length;
-                win.webContents.send('transfer-progress', {
+                transferInfo.progress.sentBytes += chunk.length;
+                sendToRenderer('transfer-progress', {
                     transferId: transferInfo.transferId,
-                    transferredBytes: transferInfo.completedBytes + transferredBytes,
+                    transferredBytes: transferInfo.progress.sentBytes,
                     totalBytes: transferInfo.totalBytes
                 });
             });
-            readStream.on('error', error => client.destroy(error));
+            readStream.on('error', fail);
             readStream.on('end', () => {
-                streamEnded = true;
                 client.end();
             });
             readStream.pipe(client, { end: false });
         });
 
-        client.on('close', () => {
-            if (streamEnded) resolve();
-            else reject(new Error('Connection closed before file transfer completed'));
+        client.on('data', chunk => {
+            response = Buffer.concat([response, chunk]);
+            if (response.length < 4) return;
+            const responseLength = response.readUInt32BE(0);
+            if (response.length < 4 + responseLength) return;
+            try {
+                const result = JSON.parse(response.subarray(4, 4 + responseLength).toString());
+                if (result.ok) {
+                    settled = true;
+                    resolve();
+                } else {
+                    fail(new Error(result.error || 'Receiver could not save this file'));
+                }
+            } catch (error) {
+                fail(new Error(`Invalid receiver response: ${error.message}`));
+            }
         });
 
-        client.on('error', reject);
+        client.on('close', () => {
+            if (!settled) fail(new Error('Connection closed before the receiver confirmed the file'));
+        });
+
+        client.on('error', fail);
+    });
+}
+
+function notifyTransferComplete(ip, port, transferId, failedCount) {
+    return new Promise((resolve, reject) => {
+        const client = new net.Socket();
+        const metadata = Buffer.from(JSON.stringify({
+            control: 'transfer-complete',
+            transferId,
+            failedCount
+        }));
+        const header = Buffer.alloc(4);
+        header.writeUInt32BE(metadata.length);
+        client.setTimeout(5000);
+        client.once('error', reject);
+        client.once('timeout', () => {
+            client.destroy();
+            reject(new Error('Timed out notifying the receiver that the transfer finished'));
+        });
+        client.connect(port, ip, () => {
+            client.end(Buffer.concat([header, metadata]));
+        });
+        client.once('close', () => resolve());
     });
 }
 
@@ -253,32 +407,62 @@ async function startTransfer(ip, port, files, folderName = null) {
         totalBytes,
         fileCount: files.length,
         folderName,
-        completedBytes: 0
+        label: folderName || (files.length === 1 ? path.basename(files[0].absolutePath) : `${files.length} files`),
+        progress: { sentBytes: 0 }
     };
 
-    win.webContents.send('transfer-start', {
+    const peer = knownDevices.get(`${ip}:${port}`);
+    sendToRenderer('transfer-start', {
         transferId,
-        label: folderName || (files.length === 1 ? path.basename(files[0].absolutePath) : `${files.length} files`),
+        label: transferInfo.label,
         folderName,
         totalBytes,
+        fileCount: files.length,
+        direction: 'sent',
+        peerName: peer ? peer.name : ip,
+        peerIp: ip,
         files: files.map(file => ({
             relativePath: file.relativePath || path.basename(file.absolutePath),
-            size: file.size
+            size: file.size,
+            status: 'pending'
         }))
     });
 
-    try {
-        for (const file of files) {
-            await sendfile(ip, port, file.absolutePath, file.size, {
-                ...transferInfo,
-                relativePath: file.relativePath || path.basename(file.absolutePath)
-            });
-            transferInfo.completedBytes += file.size;
+    let failedCount = 0;
+    let nextFile = 0;
+    async function transferNextFile() {
+        while (nextFile < files.length) {
+            const file = files[nextFile++];
+            const relativePath = file.relativePath || path.basename(file.absolutePath);
+            try {
+                await sendfile(ip, port, file.absolutePath, file.size, {
+                    ...transferInfo,
+                    relativePath
+                });
+                sendToRenderer('transfer-file-result', {
+                    transferId,
+                    relativePath,
+                    status: 'success'
+                });
+            } catch (error) {
+                failedCount += 1;
+                sendToRenderer('transfer-file-result', {
+                    transferId,
+                    relativePath,
+                    status: 'failed',
+                    error: error.message
+                });
+            }
         }
-        win.webContents.send('transfer-complete', transferId);
-    } catch (error) {
-        win.webContents.send('transfer-error', `Transfer failed: ${error.message}`);
     }
+    const concurrency = Math.min(4, files.length);
+    await Promise.all(Array.from({ length: concurrency }, () => transferNextFile()));
+    try {
+        await notifyTransferComplete(ip, port, transferId, failedCount);
+    } catch (error) {
+        sendToRenderer('transfer-error', error.message);
+    }
+    sendToRenderer('transfer-complete', { transferId, failedCount, fileCount: files.length });
 }
 
 
@@ -292,17 +476,29 @@ ipcMain.on('sendtext',(event,text)=>{
 
 ipcMain.on('send-file',async (event,ip,port)=>{
 
-    const result = await dialog.showOpenDialog({
-        properties: ['openFile','multiSelections'],
-    });
-    
-    if (!result.canceled) {
-        const files = result.filePaths.map(filePath => ({
-            absolutePath: filePath,
-            relativePath: path.basename(filePath),
-            size: fs.statSync(filePath).size
-        }));
-        startTransfer(ip, port, files);
+    try {
+        const result = await dialog.showOpenDialog({
+            properties: ['openFile','multiSelections'],
+        });
+
+        if (!result.canceled) {
+            const files = [];
+            for (const filePath of result.filePaths) {
+                try {
+                    const stats = fs.statSync(filePath);
+                    files.push({
+                        absolutePath: filePath,
+                        relativePath: path.basename(filePath),
+                        size: stats.size
+                    });
+                } catch (error) {
+                    sendToRenderer('transfer-error', `Could not prepare ${path.basename(filePath)}: ${error.message}`);
+                }
+            }
+            if (files.length > 0) startTransfer(ip, port, files);
+        }
+    } catch (error) {
+        sendToRenderer('transfer-error', `Could not open the file picker: ${error.message}`);
     }
 });
 
@@ -311,7 +507,14 @@ function scanFolder(folderPath) {
     const files = [];
 
     function walk(currentPath, relativeDirectory) {
-        for (const entry of fs.readdirSync(currentPath, { withFileTypes: true })) {
+        let entries;
+        try {
+            entries = fs.readdirSync(currentPath, { withFileTypes: true });
+        } catch (error) {
+            sendToRenderer('transfer-error', `Could not read folder ${currentPath}: ${error.message}`);
+            return;
+        }
+        for (const entry of entries) {
             const absolutePath = path.join(currentPath, entry.name);
             const relativePath = relativeDirectory
                 ? path.join(relativeDirectory, entry.name)
@@ -320,11 +523,15 @@ function scanFolder(folderPath) {
             if (entry.isDirectory()) {
                 walk(absolutePath, relativePath);
             } else if (entry.isFile()) {
-                files.push({
-                    absolutePath,
-                    relativePath: relativePath.split(path.sep).join('/'),
-                    size: fs.statSync(absolutePath).size
-                });
+                try {
+                    files.push({
+                        absolutePath,
+                        relativePath: relativePath.split(path.sep).join('/'),
+                        size: fs.statSync(absolutePath).size
+                    });
+                } catch (error) {
+                    sendToRenderer('transfer-error', `Could not prepare ${relativePath}: ${error.message}`);
+                }
             }
         }
     }
@@ -354,12 +561,16 @@ ipcMain.on('send-folder', async (event, ip, port) => {
         return;
     }
 
-    const result = await dialog.showOpenDialog({
-        properties: ['openDirectory']
-    });
+    try {
+        const result = await dialog.showOpenDialog({
+            properties: ['openDirectory']
+        });
 
-    if (!result.canceled && result.filePaths[0]) {
-        previewFolder(ip, port, result.filePaths[0]);
+        if (!result.canceled && result.filePaths[0]) {
+            previewFolder(ip, port, result.filePaths[0]);
+        }
+    } catch (error) {
+        sendToRenderer('transfer-error', `Could not open the folder picker: ${error.message}`);
     }
 });
 
@@ -376,15 +587,19 @@ ipcMain.on('send-folder-confirm', (event, previewId, selectedRelativePaths) => {
 ipcMain.on('dropped-files', (event, filepaths, ip, port) => {
     const files = [];
     for (const filePath of filepaths) {
-        const stats = fs.statSync(filePath);
-        if (stats.isDirectory()) {
-            previewFolder(ip, port, filePath);
-        } else if (stats.isFile()) {
-            files.push({
-                absolutePath: filePath,
-                relativePath: path.basename(filePath),
-                size: stats.size
-            });
+        try {
+            const stats = fs.statSync(filePath);
+            if (stats.isDirectory()) {
+                previewFolder(ip, port, filePath);
+            } else if (stats.isFile()) {
+                files.push({
+                    absolutePath: filePath,
+                    relativePath: path.basename(filePath),
+                    size: stats.size
+                });
+            }
+        } catch (error) {
+            sendToRenderer('transfer-error', `Could not prepare dropped item ${path.basename(filePath)}: ${error.message}`);
         }
     }
     if (files.length > 0) startTransfer(ip, port, files);
@@ -401,9 +616,19 @@ ipcMain.on('connect-manual', (event, ip, requestedPort) => {
     const probe = new net.Socket();
     probe.setTimeout(2500);
 
-    probe.connect(port, ip, () => {
+    probe.connect(port, ip, async () => {
         probe.destroy();
-        win.webContents.send('manual-device', ip, port);
+        let name = ip;
+        try {
+            const hostnames = await dns.reverse(ip);
+            if (hostnames.length > 0) name = hostnames[0].replace(/\.$/, '');
+        } catch (error) {
+            if (error.code !== 'ENOTFOUND' && error.code !== 'ENODATA' && error.code !== 'ECONNREFUSED') {
+                sendToRenderer('manual-device-error', `Could not look up the device name: ${error.message}`);
+            }
+        }
+        knownDevices.set(`${ip}:${port}`, { ip, port, name });
+        sendToRenderer('manual-device', ip, port, name);
     });
 
     probe.on('timeout', () => {
@@ -426,13 +651,7 @@ ipcMain.on('reload-please',(event)=>{
             return;
         }
 
-        const device = { ip, port: service.port };
-
-        if (windowReady && win) {
-            win.webContents.send("device-found", device.ip, device.port);
-        } else {
-            pendingDevices.push(device);
-        }
+        rememberDevice(ip, service.port, service.name);
     });
 });
 
@@ -458,11 +677,11 @@ const createWindow =()=>{
 
      win.webContents.on("did-finish-load", () => {
         windowReady = true;
-        win.webContents.send('my-port', PORT, getLanIp());
+        win.webContents.send('my-port', PORT, getLanIp(), devicename);
 
         // send buffered devices
         pendingDevices.forEach(d => {
-            win.webContents.send("device-found", d.ip, d.port);
+            win.webContents.send("device-found", d.ip, d.port, d.name);
         });
 
         pendingDevices = [];

@@ -22,6 +22,10 @@ const selectAllFiles = document.getElementById("selectAllFiles");
 const closeFolderModal = document.getElementById("closeFolderModal");
 const cancelFolder = document.getElementById("cancelFolder");
 const sendSelectedFolder = document.getElementById("sendSelectedFolder");
+const viewLogs = document.getElementById("viewLogs");
+const transferLogsModal = document.getElementById("transferLogsModal");
+const transferLogsList = document.getElementById("transferLogsList");
+const closeLogsModal = document.getElementById("closeLogsModal");
 
 let devices = [];
 let discoveredIP = null;
@@ -30,23 +34,25 @@ let historyItems = 0;
 let currentFolderPreview = null;
 let activeTransferId = null;
 const transferHistory = new Map();
+const transferLogs = new Map();
+let activeTransferDirection = "sent";
 
-ipcRenderer.on("my-port", (event, localPort, localIp) => {
-    portElement.textContent = `${localIp}:${localPort}`;
+ipcRenderer.on("my-port", (event, localPort, localIp, localName) => {
+    portElement.textContent = `${localName || "This PC"} · ${localIp}:${localPort}`;
 });
 
-ipcRenderer.on("device-found", (event, ip, port) => {
+ipcRenderer.on("device-found", (event, ip, port, name) => {
     const exists = devices.some(device => device.ip === ip && device.port === port);
     if (!exists) {
-        devices.push({ ip, port });
+        devices.push({ ip, port, name: name || ip });
         renderDevices();
     }
 });
 
-function selectDevice(ip, port) {
+function selectDevice(ip, port, name) {
     discoveredIP = ip;
     discoveredPort = port;
-    status.textContent = `${ip}:${port}`;
+    status.textContent = `${name || ip} (${ip}:${port})`;
     renderDevices();
 }
 
@@ -71,13 +77,13 @@ function renderDevices() {
         const copy = document.createElement("div");
         copy.className = "device-copy";
         const name = document.createElement("strong");
-        name.textContent = `${device.ip}:${device.port}`;
+        name.textContent = device.name || device.ip;
         const detail = document.createElement("span");
-        detail.textContent = device.manual ? "Manually connected" : "Local device";
+        detail.textContent = `${device.ip}:${device.port}${device.manual ? " · Manually connected" : ""}`;
         copy.append(name, detail);
 
         li.append(avatar, copy);
-        li.onclick = () => selectDevice(device.ip, device.port);
+        li.onclick = () => selectDevice(device.ip, device.port, device.name);
         deviceList.appendChild(li);
     });
 }
@@ -87,7 +93,7 @@ sendFolder.addEventListener("click", () => {
         status.textContent = "Select a device first";
         return;
     }
-    ipcRenderer.send("send-folder", discoveredIP, discoveredPort);
+    ipcRenderer.send("send-folder", discoveredIP, discoveredPort, selectedDeviceName());
 });
 
 send.addEventListener("click", () => {
@@ -95,8 +101,13 @@ send.addEventListener("click", () => {
         status.textContent = "Select a device first";
         return;
     }
-    ipcRenderer.send("send-file", discoveredIP, discoveredPort);
+    ipcRenderer.send("send-file", discoveredIP, discoveredPort, selectedDeviceName());
 });
+
+function selectedDeviceName() {
+    const selected = devices.find(device => device.ip === discoveredIP && device.port === discoveredPort);
+    return selected ? selected.name : discoveredIP;
+}
 
 function closeFolderPicker() {
     folderModal.classList.remove("open");
@@ -117,12 +128,10 @@ function addTransferHistory(transfer) {
     const item = document.createElement("article");
     item.className = "history-item";
 
-    const header = document.createElement(isFolder ? "button" : "div");
-    header.className = isFolder ? "history-item-header folder-history-toggle" : "history-item-header";
-    if (isFolder) {
-        header.type = "button";
-        header.setAttribute("aria-expanded", "false");
-    }
+    const header = document.createElement("button");
+    header.type = "button";
+    header.className = "history-item-header folder-history-toggle";
+    header.setAttribute("aria-expanded", "false");
 
     const icon = document.createElement("div");
     icon.className = "history-item-icon";
@@ -133,25 +142,27 @@ function addTransferHistory(transfer) {
     const name = document.createElement("strong");
     name.textContent = transfer.label;
     const summary = document.createElement("span");
-    summary.textContent = isFolder
-        ? `${transfer.files ? transfer.files.length : 0} files · ${formatFileSize(transfer.totalBytes)}`
+    const fileCount = transfer.fileCount || (transfer.files ? transfer.files.length : 1);
+    summary.textContent = isFolder || fileCount > 1
+        ? `${fileCount} files · ${formatFileSize(transfer.totalBytes)}`
         : formatFileSize(transfer.totalBytes);
-    copy.append(name, summary);
+    const origin = document.createElement("span");
+    origin.className = "history-origin";
+    origin.textContent = `${transfer.direction === "received" ? "From" : "To"} ${transfer.peerName || transfer.peerIp || "Unknown device"}${transfer.peerIp ? ` · ${transfer.peerIp}` : ""}`;
+    copy.append(name, summary, origin);
     header.append(icon, copy);
     item.appendChild(header);
 
     const files = document.createElement("div");
     files.className = "history-files";
-    if (isFolder) {
-        header.addEventListener("click", () => {
-            const expanded = item.classList.toggle("expanded");
-            header.setAttribute("aria-expanded", String(expanded));
-        });
-        item.appendChild(files);
-    }
+    header.addEventListener("click", () => {
+        const expanded = item.classList.toggle("expanded");
+        header.setAttribute("aria-expanded", String(expanded));
+    });
+    item.appendChild(files);
     historyList.prepend(item);
 
-    const record = { item, header, summary, files, transfer, listedFiles: new Set() };
+    const record = { item, header, summary, origin, files, transfer, listedFiles: new Set(), fileRows: new Map() };
     transferHistory.set(transfer.transferId, record);
     historyItems += 1;
     historyCount.textContent = String(historyItems);
@@ -165,33 +176,54 @@ function addTransferFile(transferId, file) {
     if (!record || record.listedFiles.has(file.relativePath)) return;
     record.listedFiles.add(file.relativePath);
 
-    if (!record.transfer.folderName) {
+    const fileCount = record.transfer.fileCount || (record.transfer.files ? record.transfer.files.length : 1);
+    if (fileCount === 1 && !record.transfer.folderName) {
         record.summary.textContent = formatFileSize(file.size);
-        return;
     }
 
-    const row = document.createElement("div");
+    const row = document.createElement("button");
+    row.type = "button";
     row.className = "history-file";
+    row.title = `View transfer details for ${file.relativePath}`;
     const fileName = document.createElement("span");
     fileName.textContent = file.relativePath;
     const fileSize = document.createElement("span");
-    fileSize.textContent = formatFileSize(file.size);
+    fileSize.textContent = `${formatFileSize(file.size)} · ${file.status || "pending"}`;
     row.append(fileName, fileSize);
+    row.addEventListener("click", event => {
+        event.stopPropagation();
+        openLogs(transferId);
+    });
+    record.fileRows.set(file.relativePath, fileSize);
     record.files.appendChild(row);
-    record.summary.textContent = `${record.listedFiles.size} files · ${formatFileSize(record.transfer.totalBytes)}`;
+    if (record.transfer.folderName || fileCount > 1) {
+        record.summary.textContent = `${record.listedFiles.size} files · ${formatFileSize(record.transfer.totalBytes)}`;
+    }
 }
 
 ipcRenderer.on("transfer-start", (event, transfer) => {
     const empty = historyList.querySelector(".empty-history");
     if (empty) empty.remove();
     addTransferHistory(transfer);
+    const logFiles = new Map();
+    (transfer.files || []).forEach(file => {
+        logFiles.set(file.relativePath, { ...file, status: file.status || "pending" });
+    });
+    transferLogs.set(transfer.transferId, { ...transfer, files: logFiles });
     activeTransferId = transfer.transferId;
+    activeTransferDirection = transfer.direction || "sent";
     progress.value = 0;
-    status.textContent = `Preparing ${transfer.label}…`;
+    status.textContent = `${activeTransferDirection === "received" ? "Receiving" : "Preparing"} ${transfer.label}…`;
 });
 
 ipcRenderer.on("transfer-file", (event, file) => {
     addTransferFile(file.transferId, file);
+    const log = transferLogs.get(file.transferId);
+    if (log) {
+        const existing = log.files.get(file.relativePath) || {};
+        log.files.set(file.relativePath, { ...existing, ...file, status: existing.status || "pending" });
+    }
+    if (transferLogsModal.classList.contains("open")) renderTransferLogs();
 });
 
 ipcRenderer.on("transfer-progress", (event, update) => {
@@ -199,20 +231,94 @@ ipcRenderer.on("transfer-progress", (event, update) => {
     progress.value = update.totalBytes
         ? Math.min(100, (update.transferredBytes / update.totalBytes) * 100)
         : 0;
-    status.textContent = `Sending: ${Math.floor(progress.value)}%`;
+    status.textContent = `${activeTransferDirection === "received" ? "Receiving" : "Sending"}: ${Math.floor(progress.value)}%`;
 });
 
-ipcRenderer.on("transfer-complete", (event, transferId) => {
-    if (activeTransferId !== transferId) return;
+ipcRenderer.on("transfer-file-result", (event, result) => {
+    const log = transferLogs.get(result.transferId);
+    if (log) {
+        const existing = log.files.get(result.relativePath) || { relativePath: result.relativePath };
+        log.files.set(result.relativePath, { ...existing, ...result });
+    }
+    const record = transferHistory.get(result.transferId);
+    if (record) {
+        if (!record.listedFiles.has(result.relativePath)) {
+            addTransferFile(result.transferId, { relativePath: result.relativePath, size: 0 });
+        }
+        const fileStatus = record.fileRows.get(result.relativePath);
+        const loggedFile = log && log.files.get(result.relativePath);
+        if (fileStatus) fileStatus.textContent = `${formatFileSize((loggedFile && loggedFile.size) || 0)} · ${result.status}`;
+    }
+    if (transferLogsModal.classList.contains("open")) renderTransferLogs();
+});
+
+ipcRenderer.on("transfer-complete", (event, completion) => {
+    const result = typeof completion === "string"
+        ? { transferId: completion, failedCount: 0, fileCount: 1 }
+        : completion;
+    if (activeTransferId !== result.transferId) return;
     progress.value = 100;
-    status.textContent = "Transfer complete";
+    status.textContent = result.failedCount
+        ? `Finished with ${result.failedCount} failed file${result.failedCount === 1 ? "" : "s"}`
+        : "Transfer complete";
     setTimeout(() => {
-        if (activeTransferId === transferId) progress.value = 0;
+        if (activeTransferId === result.transferId) progress.value = 0;
     }, 1400);
 });
 
 ipcRenderer.on("transfer-error", (event, message) => {
     status.textContent = message;
+    transferLogs.set(`error-${Date.now()}`, {
+        label: "Transfer error",
+        direction: "sent",
+        peerName: "",
+        peerIp: "",
+        files: new Map([["Error", { relativePath: message, status: "failed", error: message }]])
+    });
+    if (transferLogsModal.classList.contains("open")) renderTransferLogs();
+});
+
+function renderTransferLogs(transferId = null) {
+    transferLogsList.innerHTML = "";
+    const entries = Array.from(transferLogs.entries()).reverse()
+        .filter(([id]) => !transferId || id === transferId);
+    if (entries.length === 0) {
+        transferLogsList.textContent = "No transfer logs yet.";
+        return;
+    }
+    for (const [, transfer] of entries) {
+        const section = document.createElement("section");
+        section.className = "transfer-log-entry";
+        const title = document.createElement("strong");
+        title.textContent = `${transfer.label} · ${transfer.direction === "received" ? "From" : "To"} ${transfer.peerName || transfer.peerIp || "unknown device"}${transfer.peerIp ? ` (${transfer.peerIp})` : ""}`;
+        section.appendChild(title);
+        for (const file of transfer.files.values()) {
+            const row = document.createElement("div");
+            row.className = `transfer-log-file ${file.status || "pending"}`;
+            const fileName = document.createElement("span");
+            fileName.textContent = file.relativePath;
+            const detail = document.createElement("span");
+            detail.textContent = file.error ? `Failed · ${file.error}` : file.status || "Pending";
+            row.append(fileName, detail);
+            section.appendChild(row);
+        }
+        transferLogsList.appendChild(section);
+    }
+}
+
+function openLogs(transferId = null) {
+    renderTransferLogs(transferId);
+    transferLogsModal.classList.add("open");
+    transferLogsModal.setAttribute("aria-hidden", "false");
+}
+
+viewLogs.addEventListener("click", () => openLogs());
+closeLogsModal.addEventListener("click", () => {
+    transferLogsModal.classList.remove("open");
+    transferLogsModal.setAttribute("aria-hidden", "true");
+});
+transferLogsModal.addEventListener("click", event => {
+    if (event.target === transferLogsModal) closeLogsModal.click();
 });
 
 function buildFolderNode(container, name, node) {
@@ -375,6 +481,11 @@ folderModal.addEventListener("click", event => {
 
 dropArea.addEventListener("dragover", (event) => {
     event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    dropArea.classList.add("dragging");
+});
+dropArea.addEventListener("dragenter", event => {
+    event.preventDefault();
     dropArea.classList.add("dragging");
 });
 dropArea.addEventListener("dragleave", () => dropArea.classList.remove("dragging"));
@@ -388,17 +499,28 @@ dropArea.addEventListener("drop", (event) => {
     }
 
     const filePaths = Array.from(event.dataTransfer.files)
-        .map(file => webUtils.getPathForFile(file))
+        .map(file => {
+            try {
+                return webUtils && webUtils.getPathForFile
+                    ? webUtils.getPathForFile(file)
+                    : file.path;
+            } catch (error) {
+                console.error("Could not read dropped file path", error);
+                return "";
+            }
+        })
         .filter(Boolean);
     if (filePaths.length > 0) ipcRenderer.send("dropped-files", filePaths, discoveredIP, discoveredPort);
+    else status.textContent = "Could not read the dropped file path";
 });
 
-window.addEventListener("dragover", event => event.preventDefault());
-window.addEventListener("drop", event => event.preventDefault());
+for (const type of ["dragenter", "dragover", "drop"]) {
+    document.addEventListener(type, event => event.preventDefault());
+}
 
 dropArea.addEventListener("click", () => {
     if (!discoveredIP) status.textContent = "Select a device first";
-    else ipcRenderer.send("send-file", discoveredIP, discoveredPort);
+    else ipcRenderer.send("send-file", discoveredIP, discoveredPort, selectedDeviceName());
 });
 
 reload.addEventListener("click", () => {
@@ -434,10 +556,10 @@ manualIp.addEventListener("keydown", event => {
     if (event.key === "Enter") connectManual.click();
 });
 
-ipcRenderer.on("manual-device", (event, ip, port) => {
-    const device = { ip, port, manual: true };
+ipcRenderer.on("manual-device", (event, ip, port, name) => {
+    const device = { ip, port, name: name || ip, manual: true };
     if (!devices.some(item => item.ip === ip && item.port === port)) devices.push(device);
-    selectDevice(ip, port);
+    selectDevice(ip, port, device.name);
 });
 
 ipcRenderer.on("manual-device-error", (event, message) => {

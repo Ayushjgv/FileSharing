@@ -18,7 +18,11 @@
                 <strong id="port">Discovering…</strong>
             </div>
             <div class="history-header">
-                <span>Transfer history</span><span id="historyCount">0</span>
+                <span>Transfer history</span>
+                <div class="history-tools">
+                    <span id="historyCount">0</span>
+                    <button id="viewLogs" class="text-button" type="button">Logs</button>
+                </div>
             </div>
             <div class="history-list" id="historyList">
                 <div class="empty-history">No transfers yet</div>
@@ -85,6 +89,19 @@
                 <button id="cancelFolder" class="secondary-button" type="button">Cancel</button>
                 <button id="sendSelectedFolder" type="button">Send selected</button>
             </footer>
+        </section>
+    </div>
+
+    <div id="transferLogsModal" class="modal-backdrop" aria-hidden="true">
+        <section class="folder-modal logs-modal" role="dialog" aria-modal="true" aria-labelledby="transferLogsTitle">
+            <header class="folder-modal-header">
+                <div>
+                    <span class="eyebrow">Per-file results</span>
+                    <h3 id="transferLogsTitle">Transfer logs</h3>
+                </div>
+                <button id="closeLogsModal" class="icon-button" type="button" aria-label="Close">×</button>
+            </header>
+            <div id="transferLogsList" class="transfer-logs-list"></div>
         </section>
     </div>
 

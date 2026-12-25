@@ -33,6 +33,9 @@ button { border: 0; cursor: pointer; }
 .eyebrow { color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; font-size: 10px; font-weight: 700; }
 .history-header { display: flex; justify-content: space-between; align-items: center; margin: 22px 4px 10px; color: var(--muted); font-size: 12px; }
 .history-header span:last-child { min-width: 22px; padding: 3px 7px; border-radius: 999px; text-align: center; color: var(--text); background: rgba(148, 163, 184, 0.12); }
+.history-tools { display: flex; align-items: center; gap: 8px; }
+.text-button { padding: 4px 7px; border-radius: 6px; color: #c7d2fe; background: rgba(124, 140, 255, 0.12); font-size: 11px; }
+.text-button:hover { background: rgba(124, 140, 255, 0.22); }
 .history-list { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .empty-history { padding: 28px 8px; text-align: center; color: #64748b; font-size: 12px; }
 .history-item { min-width: 0; margin-bottom: 8px; overflow: hidden; border-radius: 10px; background: rgba(30, 41, 59, 0.72); }
@@ -43,9 +46,11 @@ button { border: 0; cursor: pointer; }
 .history-item-copy { min-width: 0; }
 .history-item-copy strong { display: block; max-width: 165px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .history-item-copy span { color: var(--muted); font-size: 10px; }
+.history-item-copy .history-origin { display: block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c7d2fe; }
 .history-files { display: none; max-height: 170px; overflow-y: auto; padding: 0 10px 8px 51px; }
 .history-item.expanded .history-files { display: block; }
-.history-file { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid var(--border); font-size: 10px; }
+.history-file { width: 100%; display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid var(--border); color: var(--text); text-align: left; background: transparent; font-size: 10px; }
+.history-file:hover { color: #c7d2fe; }
 .history-file span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-file span:last-child { flex: 0 0 auto; color: var(--muted); }
 .workspace { min-width: 0; min-height: 0; overflow: hidden; display: grid; grid-template-rows: auto auto minmax(100px, 1fr) auto; gap: 14px; padding: 20px 24px; }
@@ -88,6 +93,15 @@ button { border: 0; cursor: pointer; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; padding: 24px; background: rgba(3, 7, 18, 0.72); backdrop-filter: blur(8px); }
 .modal-backdrop.open { display: flex; }
 .folder-modal { width: min(620px, 100%); max-height: min(680px, calc(100vh - 48px)); display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 16px; background: #111827; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45); }
+.logs-modal { width: min(760px, 100%); }
+.transfer-logs-list { min-height: 100px; overflow-y: auto; padding: 0 20px 20px; }
+.transfer-log-entry { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: rgba(9, 13, 24, 0.42); }
+.transfer-log-entry > strong { display: block; margin-bottom: 8px; color: #c7d2fe; font-size: 12px; overflow-wrap: anywhere; }
+.transfer-log-file { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--border); font-size: 11px; }
+.transfer-log-file span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.transfer-log-file span:last-child { flex: 0 0 45%; color: var(--muted); text-align: right; overflow-wrap: anywhere; }
+.transfer-log-file.success span:last-child { color: var(--green); }
+.transfer-log-file.failed span:last-child { color: #fca5a5; }
 .folder-modal-header, .folder-modal-footer { display: flex; align-items: center; justify-content: space-between; }
 .folder-modal-header { padding: 18px 20px 12px; }
 .folder-modal-header h3 { margin: 4px 0 0; font-size: 17px; }
