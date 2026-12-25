@@ -12,10 +12,12 @@ const os = require('os');
 const execFileAsync = promisify(execFile);
 const { listOnlinePeers } = require('./services/tailscale');
 
-const PORT = Number(process.env.PORT || 47652);
-if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+const requestedPort = Number(process.env.PORT || 47652);
+if (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65535) {
     throw new Error('PORT must be a valid TCP port between 1 and 65535');
 }
+let PORT = requestedPort;
+const TAILNET_PORT = requestedPort || 47652;
 const deviceName = os.hostname();
 let tailscaleDeviceName = deviceName;
 
@@ -57,6 +59,7 @@ const knownDevices = new Map();
 const incomingRequests = new Map();
 const approvedTransfers = new Map();
 let hostedNetwork;
+let localServiceBrowser;
 
 function sendToRenderer(channel, ...args) {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -74,11 +77,13 @@ function isTailscaleAddress(address) {
     return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
 }
 
-function rememberDevice(address, devicePort, name, network = 'local') {
-    const device = { ip: address, port: devicePort, name: name || address, network };
+function rememberDevice(address, devicePort, name, network = 'local', sameComputer = false) {
+    const device = { ip: address, port: devicePort, name: name || address, network, sameComputer };
     const key = `${address}:${devicePort}`;
     const previous = knownDevices.get(key);
-    if (previous && previous.name === device.name && previous.network === device.network) return;
+    if (previous && previous.name === device.name
+        && previous.network === device.network
+        && previous.sameComputer === device.sameComputer) return;
     knownDevices.set(key, device);
     if (network !== 'local') return;
     if (windowReady) sendToRenderer("device-found", device.ip, device.port, device.name);
@@ -132,28 +137,6 @@ async function tryStartHotspot() {
 }
 
 
-
-//register and discover devices
-
-bonjour.publish({
-    name: deviceName,
-    type:"fileshare",
-    port:PORT
-});
-
-bonjour.find({ type: "fileshare" }, (service) => {
-    if (service.port === PORT){
-        if (windowReady && win) {
-            win.webContents.send('my-port', PORT, getLanIp(), deviceName);
-        }
-        return;
-    }
-
-    const ip = (service.addresses || []).find(a => net.isIPv4(a));
-    if (!ip) return;
-
-    rememberDevice(ip, service.port, service.name);
-});
 
 function respondToControl(socket, result) {
     const payload = Buffer.from(JSON.stringify(result));
@@ -467,10 +450,45 @@ const server = net.createServer((socket) => {
 });
 
 
-server.on('error', error => {
-    sendToRenderer('transfer-error', `Could not listen for transfers on port ${PORT}: ${error.message}`);
-});
-server.listen(PORT, '0.0.0.0');
+function scanLocalDevices() {
+    if (localServiceBrowser) return;
+    localServiceBrowser = bonjour.find({ type: 'fileshare' }, service => {
+        if (service.port === PORT) return;
+
+        const sameComputer = String(service.name || '').startsWith(`${deviceName} - FileSharing`);
+        const address = sameComputer
+            ? '127.0.0.1'
+            : (service.addresses || []).find(candidate => net.isIPv4(candidate));
+        if (!address) return;
+
+        rememberDevice(address, service.port, service.name, 'local', sameComputer);
+    });
+}
+
+function startTransferServer() {
+    const handleListenError = error => {
+        if (error.code === 'EADDRINUSE' && !process.env.PORT && requestedPort !== 0) {
+            PORT = 0;
+            startTransferServer();
+            return;
+        }
+        sendToRenderer('transfer-error', `Could not listen for transfers on port ${PORT}: ${error.message}`);
+    };
+    server.once('error', handleListenError);
+    server.listen(PORT, '0.0.0.0', () => {
+        server.removeListener('error', handleListenError);
+        PORT = server.address().port;
+        bonjour.publish({
+            name: `${deviceName} - FileSharing ${PORT}`,
+            type: 'fileshare',
+            port: PORT
+        });
+        scanLocalDevices();
+        sendToRenderer('my-port', PORT, getLanIp(), deviceName);
+    });
+}
+
+startTransferServer();
 
 
 
@@ -736,15 +754,20 @@ async function startTransfer(ip, port, files, folderName = null) {
 ipcMain.on('tailscale-search', async (event, requestedName = '', requestId = 0) => {
     try {
         const query = String(requestedName).trim().toLocaleLowerCase();
-        const status = await listOnlinePeers(PORT);
+        const status = await listOnlinePeers(TAILNET_PORT);
         tailscaleDeviceName = status.self.name || deviceName;
-        const peers = status.peers;
+        const localInstances = Array.from(knownDevices.values())
+            .filter(device => device.sameComputer)
+            .map(device => ({ ...device, network: 'local-instance' }));
+        const peers = [...status.peers, ...localInstances];
         const matches = query
             ? peers.filter(peer => peer.name.toLocaleLowerCase().includes(query)
-                || peer.hostName.toLocaleLowerCase().includes(query)
+                || (peer.hostName || '').toLocaleLowerCase().includes(query)
                 || peer.ip.includes(query))
             : peers;
-        for (const peer of matches) rememberDevice(peer.ip, peer.port, peer.name, 'tailscale');
+        for (const peer of matches) {
+            if (peer.network !== 'local-instance') rememberDevice(peer.ip, peer.port, peer.name, 'tailscale');
+        }
         sendToRenderer('tailscale-peers', {
             peers: matches,
             query: requestedName,
@@ -752,7 +775,17 @@ ipcMain.on('tailscale-search', async (event, requestedName = '', requestId = 0) 
             requestId
         });
     } catch (error) {
-        sendToRenderer('tailscale-peers', { peers: [], query: requestedName, error: error.message, requestId });
+        const query = String(requestedName).trim().toLocaleLowerCase();
+        const localInstances = Array.from(knownDevices.values())
+            .filter(device => device.sameComputer)
+            .map(device => ({ ...device, network: 'local-instance' }))
+            .filter(peer => !query || peer.name.toLocaleLowerCase().includes(query) || peer.ip.includes(query));
+        sendToRenderer('tailscale-peers', {
+            peers: localInstances,
+            query: requestedName,
+            error: error.message,
+            requestId
+        });
     }
 });
 
@@ -982,17 +1015,16 @@ ipcMain.on('connect-manual', (event, ip, requestedPort) => {
 });
 
 ipcMain.on('reload-please',(event)=>{
-    bonjour.find({ type: "fileshare" }, (service) => {
-        if (service.port === PORT) return;
-
-        const ip = (service.addresses || []).find(a => net.isIPv4(a));
-        if (!ip) {
-            win.webContents.send("no-device-found");
-            return;
+    for (const device of knownDevices.values()) {
+        if (device.network === 'local') {
+            sendToRenderer('device-found', device.ip, device.port, device.name);
         }
-
-        rememberDevice(ip, service.port, service.name);
-    });
+    }
+    setTimeout(() => {
+        if (![...knownDevices.values()].some(device => device.network === 'local')) {
+            sendToRenderer('no-device-found');
+        }
+    }, 1200);
 });
 
 

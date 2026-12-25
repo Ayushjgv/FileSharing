@@ -18,6 +18,8 @@ New-NetFirewallRule -DisplayName "FileSharing tailnet" -Direction Inbound -Actio
 
 Tailscale encrypts traffic between tailnet devices and may relay traffic when a direct peer-to-peer route is unavailable. Transfer files are also checked with SHA-256. Received files are stored in the app's working directory. Both sender and receiver need a compatible version of this app for tailnet transfers because the transfer protocol includes explicit receiver approval.
 
+When two app instances run on the same PC, the first uses port `47652` and later instances automatically use an available port. These same-PC instances are discoverable over the local device list and are also shown in the Internet-sharing screen as local apps. Only the instance on the standard tailnet port is reachable by other PCs; close extra instances before receiving over Tailscale.
+
 Device names are visible only to devices allowed by the tailnet's Tailscale access controls; there is no public device directory. Keep Tailscale ACLs restricted to trusted users and devices.
 
 ## Development

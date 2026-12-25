@@ -123,7 +123,9 @@ function renderTailnetPeers() {
         const name = document.createElement("strong");
         name.textContent = peer.name;
         const address = document.createElement("span");
-        address.textContent = `${peer.ip} · Online`;
+        address.textContent = peer.network === "local-instance"
+            ? `Another app on this PC · Port ${peer.port}`
+            : `${peer.ip} · Online on Tailscale`;
         info.append(name, address);
         const select = document.createElement("button");
         select.type = "button";
@@ -303,8 +305,10 @@ ipcRenderer.on("my-port", (event, localPort, localIp, localName) => {
 });
 
 ipcRenderer.on("device-found", (event, ip, port, name) => {
-    const exists = devices.some(device => device.ip === ip && device.port === port);
-    if (!exists) {
+    const existing = devices.find(device => device.ip === ip && device.port === port);
+    if (existing) {
+        existing.name = name || existing.name;
+    } else {
         devices.push({ ip, port, name: name || ip });
         renderDevices();
     }
@@ -813,9 +817,10 @@ reload.addEventListener("click", () => {
 });
 
 ipcRenderer.on("no-device-found", () => {
-    devices = [];
-    renderDevices();
-    status.textContent = "No devices found";
+    if (devices.length === 0) {
+        renderDevices();
+        status.textContent = "No devices found. Check that the other app is running.";
+    }
 });
 
 connectManual.addEventListener("click", () => {
