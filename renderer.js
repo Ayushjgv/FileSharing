@@ -74,6 +74,10 @@ let tailscaleRequestId = 0;
 const incomingRequestCards = new Map();
 const internetTransferCards = new Map();
 
+function internetPeerKey(peer) {
+    return `${peer.network || "tailscale"}:${peer.ip}:${peer.port}`;
+}
+
 function setAppMode(mode) {
     const isInternet = mode === "internet";
     document.body.classList.toggle("internet-mode", isInternet);
@@ -130,7 +134,9 @@ function renderTailnetPeers() {
         const select = document.createElement("button");
         select.type = "button";
         select.className = "secondary-button";
-        select.textContent = selectedInternetPeer && selectedInternetPeer.ip === peer.ip ? "Selected" : "Select";
+        select.textContent = selectedInternetPeer && internetPeerKey(selectedInternetPeer) === internetPeerKey(peer)
+            ? "Selected"
+            : "Select";
         select.addEventListener("click", () => {
             selectedInternetPeer = peer;
             internetSelectedName.textContent = peer.name;
@@ -143,18 +149,19 @@ function renderTailnetPeers() {
     }
 }
 
-function searchTailnet() {
+function searchTailnet(query = "") {
     const requestId = ++tailscaleRequestId;
     internetDirectoryTitle.textContent = "Checking your Tailscale connection…";
     internetDirectoryMessage.textContent = "Looking for online devices in your tailnet.";
-    ipcRenderer.send("tailscale-search", internetRecipient.value, requestId);
+    ipcRenderer.send("tailscale-search", query, requestId);
 }
 
 internetSearch.addEventListener("click", () => {
+    internetRecipient.value = "";
     searchTailnet();
 });
 internetRecipient.addEventListener("keydown", event => {
-    if (event.key === "Enter") internetSearch.click();
+    if (event.key === "Enter") searchTailnet(internetRecipient.value);
 });
 
 ipcRenderer.on("tailscale-peers", (event, result) => {
@@ -170,9 +177,16 @@ ipcRenderer.on("tailscale-peers", (event, result) => {
         tailscaleState.classList.add("disconnected");
     }
 
-    if (selectedInternetPeer && !tailscalePeers.some(peer => peer.ip === selectedInternetPeer.ip)) {
-        selectedInternetPeer = null;
-        internetSelectedPeer.hidden = true;
+    if (selectedInternetPeer) {
+        const refreshedPeer = tailscalePeers.find(peer => internetPeerKey(peer) === internetPeerKey(selectedInternetPeer));
+        if (refreshedPeer) {
+            selectedInternetPeer = refreshedPeer;
+            internetSelectedName.textContent = refreshedPeer.name;
+            internetSelectedAddress.textContent = `${refreshedPeer.ip}:${refreshedPeer.port}`;
+        } else {
+            selectedInternetPeer = null;
+            internetSelectedPeer.hidden = true;
+        }
     }
     if (tailscalePeers.length === 0) {
         internetDirectoryState.hidden = false;
