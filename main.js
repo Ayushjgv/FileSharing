@@ -1,7 +1,5 @@
 
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
-const dgram = require('dgram');
-const WebSocket = require('ws');
 const bonjour = require('bonjour')();
 const net = require('net');
 const fs = require('fs');
@@ -10,11 +8,16 @@ const { randomUUID, createHash, randomBytes, timingSafeEqual } = require('crypto
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const dns = require('dns').promises;
-const PORT = process.env.PORT || (5000 + Math.floor(Math.random() * 1000));
-const os=require('os');
+const os = require('os');
 const execFileAsync = promisify(execFile);
+const { listOnlinePeers } = require('./services/tailscale');
 
-const devicename = os.hostname();
+const PORT = Number(process.env.PORT || 47652);
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+    throw new Error('PORT must be a valid TCP port between 1 and 65535');
+}
+const deviceName = os.hostname();
+let tailscaleDeviceName = deviceName;
 
 function getLanAddresses() {
     const addresses = [];
@@ -45,18 +48,14 @@ function getLanIp() {
 
 
 let win;
-let port;
-let ip;
-
-//buffer pending devices
-
-
 let pendingDevices = [];
 let windowReady = false;
 let pendingFolders = new Map();
 let folderPreviewCounter = 0;
 const incomingTransfers = new Map();
 const knownDevices = new Map();
+const incomingRequests = new Map();
+const approvedTransfers = new Map();
 let hostedNetwork;
 
 function sendToRenderer(channel, ...args) {
@@ -69,12 +68,19 @@ function normalizeAddress(address) {
     return address && address.startsWith('::ffff:') ? address.slice(7) : address;
 }
 
-function rememberDevice(ip, port, name) {
-    const device = { ip, port, name: name || ip };
-    const key = `${ip}:${port}`;
+function isTailscaleAddress(address) {
+    if (!net.isIPv4(address)) return false;
+    const octets = address.split('.').map(Number);
+    return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
+}
+
+function rememberDevice(address, devicePort, name, network = 'local') {
+    const device = { ip: address, port: devicePort, name: name || address, network };
+    const key = `${address}:${devicePort}`;
     const previous = knownDevices.get(key);
-    if (previous && previous.name === device.name) return;
+    if (previous && previous.name === device.name && previous.network === device.network) return;
     knownDevices.set(key, device);
+    if (network !== 'local') return;
     if (windowReady) sendToRenderer("device-found", device.ip, device.port, device.name);
     else pendingDevices.push(device);
 }
@@ -130,7 +136,7 @@ async function tryStartHotspot() {
 //register and discover devices
 
 bonjour.publish({
-    name: devicename,
+    name: deviceName,
     type:"fileshare",
     port:PORT
 });
@@ -138,7 +144,7 @@ bonjour.publish({
 bonjour.find({ type: "fileshare" }, (service) => {
     if (service.port === PORT){
         if (windowReady && win) {
-            win.webContents.send('my-port', PORT, getLanIp(), devicename);
+            win.webContents.send('my-port', PORT, getLanIp(), deviceName);
         }
         return;
     }
@@ -149,17 +155,74 @@ bonjour.find({ type: "fileshare" }, (service) => {
     rememberDevice(ip, service.port, service.name);
 });
 
+function respondToControl(socket, result) {
+    const payload = Buffer.from(JSON.stringify(result));
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(payload.length);
+    socket.end(Buffer.concat([header, payload]));
+}
 
-//client side 
-function connectclient(ip,port){
-    const client = new net.Socket();
+function removeIncomingRequest(transferId) {
+    const request = incomingRequests.get(transferId);
+    if (!request) return;
+    clearTimeout(request.timeout);
+    incomingRequests.delete(transferId);
+}
 
-    client.connect(port ,ip,()=>{
-        console.log("client connected",port,ip);
-        client.write("client connected in server");
+function handleIncomingRequest(socket, request) {
+    if (typeof request.transferId !== 'string'
+        || typeof request.label !== 'string'
+        || !Number.isSafeInteger(request.totalBytes)
+        || request.totalBytes < 0
+        || !Number.isInteger(request.fileCount)
+        || request.fileCount < 1) {
+        respondToControl(socket, { ok: false, error: 'Invalid transfer request' });
+        return;
+    }
+    if (!windowReady) {
+        respondToControl(socket, { ok: false, error: 'The receiver app is not ready to approve transfers' });
+        return;
+    }
+
+    if (incomingRequests.has(request.transferId) || approvedTransfers.has(request.transferId)) {
+        respondToControl(socket, { ok: false, error: 'This transfer request was already received' });
+        return;
+    }
+
+    const senderIp = normalizeAddress(socket.remoteAddress);
+    const timeout = setTimeout(() => {
+        incomingRequests.delete(request.transferId);
+        respondToControl(socket, { ok: false, error: 'Transfer request expired without a response' });
+        sendToRenderer('incoming-request-expired', request.transferId);
+    }, 2 * 60 * 1000);
+    incomingRequests.set(request.transferId, { socket, timeout });
+    socket.once('close', () => removeIncomingRequest(request.transferId));
+    sendToRenderer('incoming-transfer-request', {
+        transferId: request.transferId,
+        label: request.label,
+        fileCount: request.fileCount,
+        totalBytes: request.totalBytes,
+        senderName: request.senderName || senderIp,
+        senderIp
     });
 }
 
+function resolveIncomingRequest(transferId, accepted) {
+    const pending = incomingRequests.get(transferId);
+    if (!pending) return;
+    removeIncomingRequest(transferId);
+
+    if (!accepted) {
+        respondToControl(pending.socket, { ok: false, error: 'The receiver declined the transfer' });
+        sendToRenderer('incoming-request-resolved', transferId);
+        return;
+    }
+
+    const timeout = setTimeout(() => approvedTransfers.delete(transferId), 30 * 60 * 1000);
+    approvedTransfers.set(transferId, timeout);
+    respondToControl(pending.socket, { ok: true });
+    sendToRenderer('incoming-request-resolved', transferId);
+}
 
 // establish TCP server
 
@@ -228,6 +291,10 @@ const server = net.createServer((socket) => {
             if (incoming.length < 4) return;
 
             const headerLength = incoming.readUInt32BE(0);
+            if (headerLength > 64 * 1024) {
+                socket.destroy(new Error('Transfer metadata is too large'));
+                return;
+            }
             if (incoming.length < 4 + headerLength) return;
 
             try {
@@ -236,7 +303,15 @@ const server = net.createServer((socket) => {
                 socket.destroy();
                 return;
             }
+            if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+                socket.destroy(new Error('Invalid transfer metadata'));
+                return;
+            }
 
+            if (metadata.control === 'transfer-request') {
+                handleIncomingRequest(socket, metadata);
+                return;
+            }
             if (metadata.control === 'transfer-complete') {
                 const transfer = incomingTransfers.get(metadata.transferId);
                 if (transfer && !transfer.completionNotified) {
@@ -248,18 +323,30 @@ const server = net.createServer((socket) => {
                     });
                 }
                 incomingTransfers.delete(metadata.transferId);
+                clearTimeout(approvedTransfers.get(metadata.transferId));
+                approvedTransfers.delete(metadata.transferId);
                 socket.end();
                 return;
             }
-            if (!Number.isSafeInteger(metadata.size) || metadata.size < 0 || typeof metadata.transferId !== 'string') {
+            if (!Number.isSafeInteger(metadata.size) || metadata.size < 0
+                || typeof metadata.transferId !== 'string'
+                || (metadata.totalBytes !== undefined
+                    && (!Number.isSafeInteger(metadata.totalBytes) || metadata.totalBytes < 0))
+                || (metadata.fileCount !== undefined
+                    && (!Number.isSafeInteger(metadata.fileCount) || metadata.fileCount < 1))) {
                 socket.destroy(new Error('Invalid file transfer metadata'));
+                return;
+            }
+            const sourceIp = normalizeAddress(socket.remoteAddress);
+            if ((metadata.requiresApproval === true || isTailscaleAddress(sourceIp))
+                && !approvedTransfers.has(metadata.transferId)) {
+                socket.destroy(new Error('Transfer has not been approved by the receiver'));
                 return;
             }
             headerParsed = true;
             fileHash = createHash('sha256');
             const transferId = metadata.transferId;
             transferState = incomingTransfers.get(transferId);
-            const sourceIp = normalizeAddress(socket.remoteAddress);
             if (!transferState) {
                 transferState = {
                     totalBytes: metadata.totalBytes || metadata.size,
@@ -278,7 +365,8 @@ const server = net.createServer((socket) => {
                     files: null,
                     direction: 'received',
                     peerName: metadata.senderName || sourceIp,
-                    peerIp: sourceIp
+                    peerIp: sourceIp,
+                    network: isTailscaleAddress(sourceIp) ? 'tailscale' : 'local'
                 });
             }
             sendToRenderer('transfer-file', {
@@ -379,7 +467,10 @@ const server = net.createServer((socket) => {
 });
 
 
-server.listen(PORT,'0.0.0.0');
+server.on('error', error => {
+    sendToRenderer('transfer-error', `Could not listen for transfers on port ${PORT}: ${error.message}`);
+});
+server.listen(PORT, '0.0.0.0');
 
 
 
@@ -412,9 +503,10 @@ function sendfile(ip, port, filepath, totalsize, transferInfo) {
                 fileCount: transferInfo.fileCount,
                 folderName: transferInfo.folderName,
                 relativePath: transferInfo.relativePath,
-                senderName: devicename,
+                senderName: transferInfo.network === 'tailscale' ? tailscaleDeviceName : deviceName,
                 label: transferInfo.label,
-                checksumVersion: 1
+                checksumVersion: 1,
+                requiresApproval: transferInfo.network === 'tailscale'
             }));
             const header = Buffer.alloc(4);
             header.writeUInt32BE(metadata.length);
@@ -468,6 +560,58 @@ function sendfile(ip, port, filepath, totalsize, transferInfo) {
     });
 }
 
+function requestTransferApproval(ip, port, transferInfo) {
+    return new Promise((resolve, reject) => {
+        const client = new net.Socket();
+        let response = Buffer.alloc(0);
+        let settled = false;
+        const finish = (error) => {
+            if (settled) return;
+            settled = true;
+            client.destroy();
+            if (error) reject(error);
+            else resolve();
+        };
+
+        client.setTimeout(2 * 60 * 1000);
+        client.once('timeout', () => finish(new Error('The receiver did not respond to the transfer request')));
+        client.once('error', error => finish(new Error(`Could not request receiver approval: ${error.message}`)));
+        client.on('data', chunk => {
+            response = Buffer.concat([response, chunk]);
+            if (response.length < 4) return;
+            const responseLength = response.readUInt32BE(0);
+            if (responseLength > 64 * 1024) {
+                finish(new Error('Receiver returned an invalid approval response'));
+                return;
+            }
+            if (response.length < 4 + responseLength) return;
+            try {
+                const result = JSON.parse(response.subarray(4, 4 + responseLength).toString());
+                if (result.ok) finish();
+                else finish(new Error(result.error || 'The receiver declined the transfer'));
+            } catch (error) {
+                finish(new Error(`Invalid receiver approval response: ${error.message}`));
+            }
+        });
+        client.connect(port, ip, () => {
+            const payload = Buffer.from(JSON.stringify({
+                control: 'transfer-request',
+                transferId: transferInfo.transferId,
+                senderName: tailscaleDeviceName,
+                label: transferInfo.label,
+                totalBytes: transferInfo.totalBytes,
+                fileCount: transferInfo.fileCount
+            }));
+            const header = Buffer.alloc(4);
+            header.writeUInt32BE(payload.length);
+            client.write(Buffer.concat([header, payload]));
+        });
+        client.once('close', () => {
+            if (!settled) finish(new Error('Connection closed before the receiver responded'));
+        });
+    });
+}
+
 function notifyTransferComplete(ip, port, transferId, failedCount) {
     return new Promise((resolve, reject) => {
         const client = new net.Socket();
@@ -509,6 +653,9 @@ async function startTransfer(ip, port, files, folderName = null) {
     };
 
     const peer = knownDevices.get(`${ip}:${port}`);
+    transferInfo.network = isTailscaleAddress(ip)
+        ? 'tailscale'
+        : (peer && peer.network || 'local');
     sendToRenderer('transfer-start', {
         transferId,
         label: transferInfo.label,
@@ -518,12 +665,34 @@ async function startTransfer(ip, port, files, folderName = null) {
         direction: 'sent',
         peerName: peer ? peer.name : ip,
         peerIp: ip,
+        network: transferInfo.network,
         files: files.map(file => ({
             relativePath: file.relativePath || path.basename(file.absolutePath),
             size: file.size,
             status: 'pending'
         }))
     });
+
+    if (transferInfo.network === 'tailscale') {
+        try {
+            await requestTransferApproval(ip, port, transferInfo);
+        } catch (error) {
+            for (const file of files) {
+                sendToRenderer('transfer-file-result', {
+                    transferId,
+                    relativePath: file.relativePath || path.basename(file.absolutePath),
+                    status: 'failed',
+                    error: error.message
+                });
+            }
+            sendToRenderer('transfer-complete', {
+                transferId,
+                failedCount: files.length,
+                fileCount: files.length
+            });
+            return;
+        }
+    }
 
     let failedCount = 0;
     let nextFile = 0;
@@ -562,16 +731,37 @@ async function startTransfer(ip, port, files, folderName = null) {
     sendToRenderer('transfer-complete', { transferId, failedCount, fileCount: files.length });
 }
 
-
 //ipc handle things
 
-
-ipcMain.on('sendtext',(event,text)=>{
-    // console.log(text);
+ipcMain.on('tailscale-search', async (event, requestedName = '', requestId = 0) => {
+    try {
+        const query = String(requestedName).trim().toLocaleLowerCase();
+        const status = await listOnlinePeers(PORT);
+        tailscaleDeviceName = status.self.name || deviceName;
+        const peers = status.peers;
+        const matches = query
+            ? peers.filter(peer => peer.name.toLocaleLowerCase().includes(query)
+                || peer.hostName.toLocaleLowerCase().includes(query)
+                || peer.ip.includes(query))
+            : peers;
+        for (const peer of matches) rememberDevice(peer.ip, peer.port, peer.name, 'tailscale');
+        sendToRenderer('tailscale-peers', {
+            peers: matches,
+            query: requestedName,
+            self: status.self,
+            requestId
+        });
+    } catch (error) {
+        sendToRenderer('tailscale-peers', { peers: [], query: requestedName, error: error.message, requestId });
+    }
 });
 
+ipcMain.on('transfer-request-decision', (event, transferId, accepted) => {
+    if (typeof transferId !== 'string' || typeof accepted !== 'boolean') return;
+    resolveIncomingRequest(transferId, accepted);
+});
 
-ipcMain.on('send-file',async (event,ip,port)=>{
+ipcMain.on('send-file', async (event, ip, port, peerName) => {
 
     try {
         const result = await dialog.showOpenDialog({
@@ -592,7 +782,19 @@ ipcMain.on('send-file',async (event,ip,port)=>{
                     sendToRenderer('transfer-error', `Could not prepare ${path.basename(filePath)}: ${error.message}`);
                 }
             }
-            if (files.length > 0) startTransfer(ip, port, files);
+            if (files.length > 0) {
+                if (peerName) {
+                    const key = `${ip}:${port}`;
+                    const existing = knownDevices.get(key);
+                    knownDevices.set(key, {
+                        ip,
+                        port,
+                        name: peerName,
+                        network: existing ? existing.network : (isTailscaleAddress(ip) ? 'tailscale' : 'local')
+                    });
+                }
+                startTransfer(ip, port, files);
+            }
         }
     } catch (error) {
         sendToRenderer('transfer-error', `Could not open the file picker: ${error.message}`);
@@ -652,13 +854,23 @@ function previewFolder(ip, port, folderPath) {
     });
 }
 
-ipcMain.on('send-folder', async (event, ip, port) => {
+ipcMain.on('send-folder', async (event, ip, port, peerName) => {
     if (!ip || !port) {
         win.webContents.send('transfer-error', 'Select a device before choosing a folder');
         return;
     }
 
     try {
+        if (peerName) {
+            const key = `${ip}:${port}`;
+            const existing = knownDevices.get(key);
+            knownDevices.set(key, {
+                ip,
+                port,
+                name: peerName,
+                network: existing ? existing.network : (isTailscaleAddress(ip) ? 'tailscale' : 'local')
+            });
+        }
         const result = await dialog.showOpenDialog({
             properties: ['openDirectory']
         });
@@ -805,7 +1017,7 @@ const createWindow =()=>{
 
      win.webContents.on("did-finish-load", () => {
         windowReady = true;
-        win.webContents.send('my-port', PORT, getLanIp(), devicename);
+        win.webContents.send('my-port', PORT, getLanIp(), deviceName);
 
         // send buffered devices
         pendingDevices.forEach(d => {
@@ -817,6 +1029,15 @@ const createWindow =()=>{
 }
 
 app.on('before-quit', () => {
+    if (server.listening) server.close();
+    bonjour.destroy();
+    for (const [transferId, request] of incomingRequests) {
+        clearTimeout(request.timeout);
+        respondToControl(request.socket, { ok: false, error: 'The receiver app is closing' });
+        incomingRequests.delete(transferId);
+    }
+    for (const timeout of approvedTransfers.values()) clearTimeout(timeout);
+    approvedTransfers.clear();
     if (hostedNetwork) {
         execFile('netsh', ['wlan', 'stop', 'hostednetwork'], { windowsHide: true }, error => {
             if (error) console.error(`Could not stop Windows hotspot on exit: ${error.message}`);

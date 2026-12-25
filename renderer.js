@@ -36,6 +36,28 @@ const openWifiSettings = document.getElementById("openWifiSettings");
 const openMobileHotspotSettings = document.getElementById("openMobileHotspotSettings");
 const hotspotAddressBox = document.getElementById("hotspotAddressBox");
 const hotspotAddress = document.getElementById("hotspotAddress");
+const internetRecipient = document.getElementById("internetRecipient");
+const internetSearch = document.getElementById("internetSearch");
+const internetDirectoryState = document.getElementById("internetDirectoryState");
+const internetDirectoryTitle = document.getElementById("internetDirectoryTitle");
+const internetDirectoryMessage = document.getElementById("internetDirectoryMessage");
+const internetPeerResults = document.getElementById("internetPeerResults");
+const internetSelectedPeer = document.getElementById("internetSelectedPeer");
+const internetSelectedName = document.getElementById("internetSelectedName");
+const internetSelectedAddress = document.getElementById("internetSelectedAddress");
+const internetSendFiles = document.getElementById("internetSendFiles");
+const internetSendFolder = document.getElementById("internetSendFolder");
+const internetHandle = document.getElementById("internetHandle");
+const tailscaleState = document.getElementById("tailscaleState");
+const incomingRequestList = document.getElementById("incomingRequestList");
+const incomingRequestEmpty = document.getElementById("incomingRequestEmpty");
+const incomingRequestCount = document.getElementById("incomingRequestCount");
+const internetTransferList = document.getElementById("internetTransferList");
+const internetTransferEmpty = document.getElementById("internetTransferEmpty");
+const localView = document.querySelector(".app-shell");
+const internetView = document.getElementById("internetView");
+const modeToggle = document.getElementById("modeToggle");
+const themeToggle = document.getElementById("themeToggle");
 
 let devices = [];
 let discoveredIP = null;
@@ -46,6 +68,200 @@ let activeTransferId = null;
 const transferHistory = new Map();
 const transferLogs = new Map();
 let activeTransferDirection = "sent";
+let tailscalePeers = [];
+let selectedInternetPeer = null;
+let tailscaleRequestId = 0;
+const incomingRequestCards = new Map();
+const internetTransferCards = new Map();
+
+function setAppMode(mode) {
+    const isInternet = mode === "internet";
+    document.body.classList.toggle("internet-mode", isInternet);
+    localView.setAttribute("aria-hidden", String(isInternet));
+    localView.inert = isInternet;
+    internetView.setAttribute("aria-hidden", String(!isInternet));
+    internetView.inert = !isInternet;
+    modeToggle.setAttribute(
+        "aria-label",
+        isInternet ? "Switch to local network sharing" : "Switch to Internet sharing"
+    );
+    modeToggle.title = isInternet ? "Local network sharing" : "Internet sharing";
+    if (isInternet) searchTailnet();
+}
+
+function setTheme(theme) {
+    const isLight = theme === "light";
+    document.body.dataset.theme = isLight ? "light" : "dark";
+    themeToggle.setAttribute(
+        "aria-label",
+        isLight ? "Switch to dark theme" : "Switch to light theme"
+    );
+    themeToggle.title = isLight ? "Switch to dark theme" : "Switch to light theme";
+    localStorage.setItem("file-sharing-theme", isLight ? "light" : "dark");
+}
+
+modeToggle.addEventListener("click", () => {
+    setAppMode(document.body.classList.contains("internet-mode") ? "local" : "internet");
+});
+
+themeToggle.addEventListener("click", () => {
+    setTheme(document.body.dataset.theme === "light" ? "dark" : "light");
+});
+
+setAppMode("local");
+setTheme(localStorage.getItem("file-sharing-theme") === "light" ? "light" : "dark");
+
+function renderTailnetPeers() {
+    internetPeerResults.innerHTML = "";
+    if (tailscalePeers.length === 0) return;
+
+    for (const peer of tailscalePeers) {
+        const row = document.createElement("div");
+        row.className = "internet-peer-row";
+        const info = document.createElement("div");
+        info.className = "internet-peer-info";
+        const name = document.createElement("strong");
+        name.textContent = peer.name;
+        const address = document.createElement("span");
+        address.textContent = `${peer.ip} · Online`;
+        info.append(name, address);
+        const select = document.createElement("button");
+        select.type = "button";
+        select.className = "secondary-button";
+        select.textContent = selectedInternetPeer && selectedInternetPeer.ip === peer.ip ? "Selected" : "Select";
+        select.addEventListener("click", () => {
+            selectedInternetPeer = peer;
+            internetSelectedName.textContent = peer.name;
+            internetSelectedAddress.textContent = `${peer.ip}:${peer.port}`;
+            internetSelectedPeer.hidden = false;
+            renderTailnetPeers();
+        });
+        row.append(info, select);
+        internetPeerResults.appendChild(row);
+    }
+}
+
+function searchTailnet() {
+    const requestId = ++tailscaleRequestId;
+    internetDirectoryTitle.textContent = "Checking your Tailscale connection…";
+    internetDirectoryMessage.textContent = "Looking for online devices in your tailnet.";
+    ipcRenderer.send("tailscale-search", internetRecipient.value, requestId);
+}
+
+internetSearch.addEventListener("click", () => {
+    searchTailnet();
+});
+internetRecipient.addEventListener("keydown", event => {
+    if (event.key === "Enter") internetSearch.click();
+});
+
+ipcRenderer.on("tailscale-peers", (event, result) => {
+    if (result.requestId !== tailscaleRequestId) return;
+    tailscalePeers = result.peers || [];
+    if (result.self) {
+        internetHandle.textContent = result.self.name;
+        tailscaleState.replaceChildren(document.createElement("i"), document.createTextNode(` Connected · ${result.self.ip || "tailnet"}`));
+        tailscaleState.classList.remove("disconnected");
+    } else if (result.error) {
+        internetHandle.textContent = "Not connected";
+        tailscaleState.replaceChildren(document.createElement("i"), document.createTextNode(" Tailscale unavailable"));
+        tailscaleState.classList.add("disconnected");
+    }
+
+    if (selectedInternetPeer && !tailscalePeers.some(peer => peer.ip === selectedInternetPeer.ip)) {
+        selectedInternetPeer = null;
+        internetSelectedPeer.hidden = true;
+    }
+    if (tailscalePeers.length === 0) {
+        internetDirectoryState.hidden = false;
+        internetDirectoryTitle.textContent = result.error ? "Tailscale is not ready" : "No matching online devices";
+        internetDirectoryMessage.textContent = result.error || "Sign in to the same tailnet on another PC and make sure it is online.";
+    } else {
+        internetDirectoryState.hidden = true;
+        internetDirectoryTitle.textContent = `${tailscalePeers.length} online device${tailscalePeers.length === 1 ? "" : "s"} found`;
+        internetDirectoryMessage.textContent = "Select a device, choose files or a folder, then wait for the receiver to accept.";
+    }
+    renderTailnetPeers();
+});
+
+internetSendFiles.addEventListener("click", () => {
+    if (!selectedInternetPeer) return;
+    ipcRenderer.send("send-file", selectedInternetPeer.ip, selectedInternetPeer.port, selectedInternetPeer.name);
+});
+internetSendFolder.addEventListener("click", () => {
+    if (!selectedInternetPeer) return;
+    ipcRenderer.send("send-folder", selectedInternetPeer.ip, selectedInternetPeer.port, selectedInternetPeer.name);
+});
+
+function updateIncomingRequestCount() {
+    incomingRequestCount.textContent = String(incomingRequestCards.size);
+    incomingRequestEmpty.hidden = incomingRequestCards.size > 0;
+}
+
+ipcRenderer.on("incoming-transfer-request", (event, request) => {
+    if (incomingRequestCards.has(request.transferId)) return;
+    setAppMode("internet");
+    const card = document.createElement("article");
+    card.className = "incoming-request-card";
+    const heading = document.createElement("strong");
+    heading.textContent = `${request.senderName} wants to send`;
+    const detail = document.createElement("span");
+    detail.textContent = `${request.label} · ${request.fileCount} file${request.fileCount === 1 ? "" : "s"} · ${formatFileSize(request.totalBytes)}`;
+    const actions = document.createElement("div");
+    actions.className = "request-actions";
+    const decline = document.createElement("button");
+    decline.type = "button";
+    decline.className = "secondary-button";
+    decline.textContent = "Decline";
+    const accept = document.createElement("button");
+    accept.type = "button";
+    accept.textContent = "Accept";
+    decline.addEventListener("click", () => {
+        decline.disabled = true;
+        accept.disabled = true;
+        ipcRenderer.send("transfer-request-decision", request.transferId, false);
+    });
+    accept.addEventListener("click", () => {
+        decline.disabled = true;
+        accept.disabled = true;
+        accept.textContent = "Accepting…";
+        ipcRenderer.send("transfer-request-decision", request.transferId, true);
+    });
+    actions.append(decline, accept);
+    card.append(heading, detail, actions);
+    incomingRequestCards.set(request.transferId, card);
+    incomingRequestList.prepend(card);
+    updateIncomingRequestCount();
+});
+
+function removeIncomingRequest(transferId) {
+    const card = incomingRequestCards.get(transferId);
+    if (card) card.remove();
+    incomingRequestCards.delete(transferId);
+    updateIncomingRequestCount();
+}
+
+ipcRenderer.on("incoming-request-resolved", (event, transferId) => removeIncomingRequest(transferId));
+ipcRenderer.on("incoming-request-expired", (event, transferId) => removeIncomingRequest(transferId));
+
+function addInternetTransfer(transfer) {
+    if (transfer.network !== "tailscale" || internetTransferCards.has(transfer.transferId)) return;
+    internetTransferEmpty.hidden = true;
+    const card = document.createElement("article");
+    card.className = "internet-transfer-item";
+    const title = document.createElement("strong");
+    title.textContent = transfer.label;
+    const detail = document.createElement("span");
+    detail.textContent = transfer.direction === "sent"
+        ? `To ${transfer.peerName || transfer.peerIp} · Waiting for receiver approval`
+        : `From ${transfer.peerName || transfer.peerIp} · Receiving`;
+    const meter = document.createElement("progress");
+    meter.max = 100;
+    meter.value = 0;
+    card.append(title, detail, meter);
+    internetTransferList.prepend(card);
+    internetTransferCards.set(transfer.transferId, { detail, meter });
+}
 
 function showHotspot() {
     hotspotModal.classList.add("open");
@@ -250,6 +466,7 @@ ipcRenderer.on("transfer-start", (event, transfer) => {
     const empty = historyList.querySelector(".empty-history");
     if (empty) empty.remove();
     addTransferHistory(transfer);
+    addInternetTransfer(transfer);
     const logFiles = new Map();
     (transfer.files || []).forEach(file => {
         logFiles.set(file.relativePath, { ...file, status: file.status || "pending" });
@@ -272,6 +489,13 @@ ipcRenderer.on("transfer-file", (event, file) => {
 });
 
 ipcRenderer.on("transfer-progress", (event, update) => {
+    const internetTransfer = internetTransferCards.get(update.transferId);
+    if (internetTransfer) {
+        internetTransfer.meter.value = update.totalBytes
+            ? Math.min(100, (update.transferredBytes / update.totalBytes) * 100)
+            : 0;
+        internetTransfer.detail.textContent = `${Math.floor(internetTransfer.meter.value)}% · ${formatFileSize(update.transferredBytes)} of ${formatFileSize(update.totalBytes)}`;
+    }
     if (activeTransferId !== update.transferId) return;
     progress.value = update.totalBytes
         ? Math.min(100, (update.transferredBytes / update.totalBytes) * 100)
@@ -280,6 +504,10 @@ ipcRenderer.on("transfer-progress", (event, update) => {
 });
 
 ipcRenderer.on("transfer-file-result", (event, result) => {
+    const internetTransfer = internetTransferCards.get(result.transferId);
+    if (internetTransfer && result.status === "failed") {
+        internetTransfer.detail.textContent = `Failed: ${result.error || "file transfer failed"}`;
+    }
     const log = transferLogs.get(result.transferId);
     if (log) {
         const existing = log.files.get(result.relativePath) || { relativePath: result.relativePath };
@@ -301,6 +529,13 @@ ipcRenderer.on("transfer-complete", (event, completion) => {
     const result = typeof completion === "string"
         ? { transferId: completion, failedCount: 0, fileCount: 1 }
         : completion;
+    const internetTransfer = internetTransferCards.get(result.transferId);
+    if (internetTransfer) {
+        internetTransfer.meter.value = 100;
+        internetTransfer.detail.textContent = result.failedCount
+            ? `Finished with ${result.failedCount} failed file${result.failedCount === 1 ? "" : "s"}`
+            : "Transfer complete";
+    }
     if (activeTransferId !== result.transferId) return;
     progress.value = 100;
     status.textContent = result.failedCount
