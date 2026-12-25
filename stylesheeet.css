@@ -95,23 +95,18 @@ button { border: 0; cursor: pointer; }
 .modal-backdrop.open { display: flex; }
 .folder-modal { width: min(620px, 100%); max-height: min(680px, calc(100vh - 48px)); display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 16px; background: #111827; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45); }
 .logs-modal { width: min(760px, 100%); }
-.phone-share-modal { width: min(650px, 100%); }
-.phone-share-content { overflow-y: auto; padding: 0 20px 20px; }
-.phone-share-content > p { margin: 8px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.55; }
-.phone-share-content > p.error-text { color: #fca5a5; }
-.phone-share-content .phone-share-note { padding: 10px 12px; border-radius: 8px; background: rgba(124, 140, 255, 0.08); }
-.phone-share-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.phone-share-actions button, #stopPhoneShare { min-height: 38px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--panel); }
-#selectPhoneFiles { border: 0; background: linear-gradient(135deg, var(--accent), #6d73df); font-weight: 700; }
-.hotspot-credentials { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: rgba(9, 13, 24, 0.5); font-size: 12px; overflow-wrap: anywhere; }
-.phone-share-result { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 14px; align-items: center; margin-top: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: rgba(9, 13, 24, 0.45); }
-.phone-share-result[hidden], .hotspot-credentials[hidden] { display: none; }
-#phoneShareQr { width: 180px; height: 180px; border-radius: 8px; background: white; }
-.phone-share-link { min-width: 0; display: grid; gap: 8px; font-size: 12px; }
-.phone-share-link a { overflow-wrap: anywhere; color: #a5b4fc; }
-.phone-share-files { grid-column: 1 / -1; max-height: 140px; overflow-y: auto; color: var(--muted); font-size: 11px; }
-.phone-share-files div { padding: 5px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
-#stopPhoneShare { grid-column: 1 / -1; justify-self: end; color: #fecaca; }
+.hotspot-modal { width: min(650px, 100%); }
+.hotspot-content { overflow-y: auto; padding: 0 20px 20px; }
+.hotspot-content > p { margin: 8px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.hotspot-content > p.error-text { color: #fca5a5; }
+.hotspot-content ol { margin: 8px 0 16px; padding-left: 22px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+.hotspot-content ol strong { color: var(--text); }
+.hotspot-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.hotspot-actions button { min-height: 38px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--panel); }
+#startHotspot { border: 0; color: white; background: linear-gradient(135deg, var(--accent), #6d73df); font-weight: 700; }
+.hotspot-credentials, .hotspot-address-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: rgba(9, 13, 24, 0.5); font-size: 12px; overflow-wrap: anywhere; }
+.hotspot-credentials[hidden], .hotspot-address-box[hidden] { display: none; }
+.hotspot-note { padding: 10px 12px; border-radius: 8px; background: rgba(124, 140, 255, 0.08); }
 .transfer-logs-list { min-height: 100px; overflow-y: auto; padding: 0 20px 20px; }
 .transfer-log-entry { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: rgba(9, 13, 24, 0.42); }
 .transfer-log-entry > strong { display: block; margin-bottom: 8px; color: #c7d2fe; font-size: 12px; overflow-wrap: anywhere; }

@@ -7,15 +7,8 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "start": "electron .",
     "watch": "nodemon --exec electron .",
-    "build": {
-      "appId": "com.yourname.fileshare",
-      "productName": "FileShare",
-      "win": {
-        "target": "portable"
-      }
-    },
-    "build-win":"electron-builder --win",
-    "build": "electron-builder "
+    "build": "electron-builder ",
+    "build-win": "electron-builder --win"
   },
   "keywords": [],
   "author": "",
@@ -25,12 +18,10 @@
     "bonjour": "^3.5.0",
     "dgram": "^1.0.1",
     "electron-window-state": "^5.0.3",
-    "express": "^5.2.1",
     "fs": "^0.0.1-security",
     "net": "^1.0.2",
     "nodemon": "^3.1.11",
     "path": "^0.12.7",
-    "qrcode": "^1.5.4",
     "simple-peer": "^9.11.1",
     "socket": "^1.1.63",
     "ws": "^8.19.0"

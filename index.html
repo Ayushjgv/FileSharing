@@ -33,7 +33,7 @@
             <header class="topbar">
                 <div><span class="eyebrow">Network devices</span><h2>Available nearby</h2></div>
                 <div class="topbar-actions">
-                    <button class="secondary-button" id="openPhoneShare" type="button">Share to phone</button>
+                    <button class="secondary-button" id="openHotspot" type="button">PC-to-PC hotspot</button>
                     <button class="secondary-button" id="reload" type="button"><span>↻</span> Scan again</button>
                 </div>
             </header>
@@ -108,34 +108,31 @@
         </section>
     </div>
 
-    <div id="phoneShareModal" class="modal-backdrop" aria-hidden="true">
-        <section class="folder-modal phone-share-modal" role="dialog" aria-modal="true" aria-labelledby="phoneShareTitle">
+    <div id="hotspotModal" class="modal-backdrop" aria-hidden="true">
+        <section class="folder-modal hotspot-modal" role="dialog" aria-modal="true" aria-labelledby="hotspotTitle">
             <header class="folder-modal-header">
                 <div>
-                    <span class="eyebrow">Hotspot / Wi-Fi sharing</span>
-                    <h3 id="phoneShareTitle">Share with a phone</h3>
+                    <span class="eyebrow">PC-to-PC Wi-Fi transfer</span>
+                    <h3 id="hotspotTitle">Connect both PCs to the same network</h3>
                 </div>
-                <button id="closePhoneShare" class="icon-button" type="button" aria-label="Close">×</button>
+                <button id="closeHotspot" class="icon-button" type="button" aria-label="Close">×</button>
             </header>
-            <div class="phone-share-content">
-                <p id="hotspotStatus">Start this PC's hotspot or connect both devices to the same Wi-Fi network.</p>
+            <div class="hotspot-content">
+                <ol>
+                    <li>On the sending PC, start the hotspot below (or open Windows Mobile hotspot settings).</li>
+                    <li>On the receiving PC, join that Wi-Fi network and open this app.</li>
+                    <li>On the receiving PC, click <strong>Scan again</strong> and select the sender. If discovery is blocked, enter the sender address below in Manual connection.</li>
+                    <li>Choose files or a folder on the sending PC to begin the verified transfer.</li>
+                </ol>
+                <p id="hotspotStatus">Use the sender PC's hotspot, or connect both PCs to the same Wi-Fi network.</p>
                 <div id="hotspotCredentials" class="hotspot-credentials" hidden></div>
-                <div class="phone-share-actions">
-                    <button id="startHotspot" class="secondary-button" type="button">Try to start Windows hotspot</button>
-                    <button id="openHotspotSettings" class="secondary-button" type="button">Hotspot settings</button>
-                    <button id="selectPhoneFiles" type="button">Choose files</button>
-                    <button id="selectPhoneFolder" class="secondary-button" type="button">Choose folder</button>
+                <div id="hotspotAddressBox" class="hotspot-address-box" hidden>Sender address: <strong id="hotspotAddress"></strong></div>
+                <div class="hotspot-actions">
+                    <button id="startHotspot" type="button">Start hotspot on this PC</button>
+                    <button id="openMobileHotspotSettings" class="secondary-button" type="button">Open Mobile hotspot settings</button>
+                    <button id="openWifiSettings" class="secondary-button" type="button">Join Wi-Fi on this PC</button>
                 </div>
-                <p class="phone-share-note">On the phone, connect to the same Wi-Fi/hotspot, then scan the QR code. Anyone with this link on that network can download these files. Downloads support HTTP range requests for resuming.</p>
-                <div id="phoneShareResult" class="phone-share-result" hidden>
-                    <img id="phoneShareQr" alt="QR code for the phone share link">
-                    <div class="phone-share-link">
-                        <strong>Scan or open this link on the phone</strong>
-                        <a id="phoneShareUrl" target="_blank" rel="noreferrer"></a>
-                    </div>
-                    <div id="phoneShareFilesList" class="phone-share-files"></div>
-                    <button id="stopPhoneShare" class="secondary-button" type="button">Stop sharing</button>
-                </div>
+                <p class="hotspot-note">Windows may not allow automatic hotspot creation on every Wi-Fi adapter. If it fails, use Mobile hotspot settings. Transfers use SHA-256 checksums and reject corrupted files.</p>
             </div>
         </section>
     </div>

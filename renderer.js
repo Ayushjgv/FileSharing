@@ -26,20 +26,16 @@ const viewLogs = document.getElementById("viewLogs");
 const transferLogsModal = document.getElementById("transferLogsModal");
 const transferLogsList = document.getElementById("transferLogsList");
 const closeLogsModal = document.getElementById("closeLogsModal");
-const openPhoneShare = document.getElementById("openPhoneShare");
-const phoneShareModal = document.getElementById("phoneShareModal");
-const closePhoneShare = document.getElementById("closePhoneShare");
+const openHotspot = document.getElementById("openHotspot");
+const hotspotModal = document.getElementById("hotspotModal");
+const closeHotspot = document.getElementById("closeHotspot");
 const hotspotStatus = document.getElementById("hotspotStatus");
 const hotspotCredentials = document.getElementById("hotspotCredentials");
 const startHotspot = document.getElementById("startHotspot");
-const openHotspotSettings = document.getElementById("openHotspotSettings");
-const selectPhoneFiles = document.getElementById("selectPhoneFiles");
-const selectPhoneFolder = document.getElementById("selectPhoneFolder");
-const phoneShareResult = document.getElementById("phoneShareResult");
-const phoneShareQr = document.getElementById("phoneShareQr");
-const phoneShareUrl = document.getElementById("phoneShareUrl");
-const phoneShareFilesList = document.getElementById("phoneShareFilesList");
-const stopPhoneShare = document.getElementById("stopPhoneShare");
+const openWifiSettings = document.getElementById("openWifiSettings");
+const openMobileHotspotSettings = document.getElementById("openMobileHotspotSettings");
+const hotspotAddressBox = document.getElementById("hotspotAddressBox");
+const hotspotAddress = document.getElementById("hotspotAddress");
 
 let devices = [];
 let discoveredIP = null;
@@ -50,80 +46,40 @@ let activeTransferId = null;
 const transferHistory = new Map();
 const transferLogs = new Map();
 let activeTransferDirection = "sent";
-let currentPhoneShareToken = null;
-let latestHotspotMessage = "";
 
-function showPhoneShare() {
-    phoneShareModal.classList.add("open");
-    phoneShareModal.setAttribute("aria-hidden", "false");
+function showHotspot() {
+    hotspotModal.classList.add("open");
+    hotspotModal.setAttribute("aria-hidden", "false");
 }
 
-function hidePhoneShare() {
-    phoneShareModal.classList.remove("open");
-    phoneShareModal.setAttribute("aria-hidden", "true");
+function hideHotspot() {
+    hotspotModal.classList.remove("open");
+    hotspotModal.setAttribute("aria-hidden", "true");
 }
 
-openPhoneShare.addEventListener("click", showPhoneShare);
-closePhoneShare.addEventListener("click", hidePhoneShare);
-phoneShareModal.addEventListener("click", event => {
-    if (event.target === phoneShareModal) hidePhoneShare();
+openHotspot.addEventListener("click", showHotspot);
+closeHotspot.addEventListener("click", hideHotspot);
+hotspotModal.addEventListener("click", event => {
+    if (event.target === hotspotModal) hideHotspot();
 });
 startHotspot.addEventListener("click", () => {
-    hotspotStatus.textContent = "Trying to start a Windows Wi-Fi hotspot…";
+    hotspotStatus.textContent = "Trying to start a Windows Wi-Fi hotspot...";
     ipcRenderer.send("hotspot-start");
 });
-openHotspotSettings.addEventListener("click", () => ipcRenderer.send("hotspot-open-settings"));
-selectPhoneFiles.addEventListener("click", () => {
-    hotspotStatus.textContent = "Trying hotspot setup, then opening the file picker…";
-    ipcRenderer.send("phone-share-files");
-});
-selectPhoneFolder.addEventListener("click", () => {
-    hotspotStatus.textContent = "Trying hotspot setup, then opening the folder picker…";
-    ipcRenderer.send("phone-share-folder");
-});
-stopPhoneShare.addEventListener("click", () => {
-    if (currentPhoneShareToken) ipcRenderer.send("phone-share-stop", currentPhoneShareToken);
-});
+openWifiSettings.addEventListener("click", () => ipcRenderer.send("hotspot-open-settings", "wifi"));
+openMobileHotspotSettings.addEventListener("click", () => ipcRenderer.send("hotspot-open-settings", "hotspot"));
 
 ipcRenderer.on("hotspot-status", (event, result) => {
-    latestHotspotMessage = result.message;
     hotspotStatus.textContent = result.message;
     hotspotStatus.classList.toggle("error-text", !result.ok);
     if (result.ok && result.ssid && result.password) {
         hotspotCredentials.hidden = false;
         hotspotCredentials.textContent = `Wi-Fi name: ${result.ssid} · Password: ${result.password}`;
     }
-});
-
-ipcRenderer.on("phone-share-ready", (event, share) => {
-    currentPhoneShareToken = share.token;
-    phoneShareQr.src = share.qrDataUrl;
-    phoneShareUrl.href = share.url;
-    phoneShareUrl.textContent = share.url;
-    phoneShareFilesList.innerHTML = "";
-    for (const file of share.files) {
-        const row = document.createElement("div");
-        row.textContent = `${file.name} · ${formatFileSize(file.size)}`;
-        phoneShareFilesList.appendChild(row);
+    if (result.ip) {
+        hotspotAddress.textContent = `${result.ip}:${result.port}`;
+        hotspotAddressBox.hidden = false;
     }
-    phoneShareResult.hidden = false;
-    hotspotStatus.textContent = share.hotspot
-        ? "Share is ready. Connect the phone to the Wi-Fi details above and scan the QR code."
-        : `${latestHotspotMessage || "A hotspot was not started automatically."} Connect both devices to the same Wi-Fi/hotspot and scan the QR code.`;
-});
-
-ipcRenderer.on("phone-share-error", (event, message) => {
-    hotspotStatus.textContent = message;
-    hotspotStatus.classList.add("error-text");
-});
-
-ipcRenderer.on("phone-share-stopped", () => {
-    currentPhoneShareToken = null;
-    latestHotspotMessage = "";
-    phoneShareResult.hidden = true;
-    hotspotCredentials.hidden = true;
-    hotspotStatus.textContent = "Sharing stopped.";
-    hotspotStatus.classList.remove("error-text");
 });
 
 ipcRenderer.on("my-port", (event, localPort, localIp, localName) => {
