@@ -35,6 +35,8 @@ let totalsize;
 
 let pendingDevices = [];
 let windowReady = false;
+let pendingFolders = new Map();
+let folderPreviewCounter = 0;
 
 
 
@@ -108,9 +110,27 @@ const server = net.createServer((socket) => {
 
             headerParsed = true;
             totalsize = meta.size;
-            filestream = fs.createWriteStream("received_" + meta.name);
 
-            win.webContents.send('history', { name: meta.name, size: meta.size });
+            let destination;
+            if (typeof meta.folderName === 'string' && meta.folderName) {
+                const folderName = path.basename(meta.folderName).replace(/[^a-zA-Z0-9_. -]/g, '_');
+                const safeRelativePath = (meta.relativePath || meta.name)
+                    .replace(/\\/g, '/')
+                    .split('/')
+                    .filter(part => part && part !== '..' && part !== '.')
+                    .join(path.sep);
+                destination = path.join(process.cwd(), `received_${folderName}`, safeRelativePath);
+                fs.mkdirSync(path.dirname(destination), { recursive: true });
+            } else {
+                destination = path.join(process.cwd(), "received_" + path.basename(meta.name));
+            }
+
+            filestream = fs.createWriteStream(destination);
+
+            win.webContents.send('history', {
+                name: meta.folderName ? `${meta.folderName}/${meta.relativePath || meta.name}` : meta.name,
+                size: meta.size
+            });
             incoming = incoming.subarray(4 + headerLength);
         }
 
@@ -141,7 +161,7 @@ server.listen(PORT,'0.0.0.0');
 
 //sendfile
 
-function sendfile(ip, port, filepath, totalsize) {
+function sendfile(ip, port, filepath, totalsize, folderInfo = null) {
     const client = new net.Socket();
     client.setNoDelay(true);
 
@@ -153,7 +173,9 @@ function sendfile(ip, port, filepath, totalsize) {
     client.connect(port, ip, () => {
         const metadata = Buffer.from(JSON.stringify({
             name: path.basename(filepath),
-            size: totalsize
+            size: totalsize,
+            folderName: folderInfo ? folderInfo.folderName : null,
+            relativePath: folderInfo ? folderInfo.relativePath : null
         }));
         const header = Buffer.alloc(4);
         header.writeUInt32BE(metadata.length);
@@ -216,14 +238,88 @@ ipcMain.on('send-file',async (event,ip,port)=>{
 });
 
 
-ipcMain.on('dropped-files', (event, filepaths,ip,port) => {
-    console.log("Received in main:", filepaths);
+function scanFolder(folderPath) {
+    const files = [];
 
+    function walk(currentPath, relativeDirectory) {
+        for (const entry of fs.readdirSync(currentPath, { withFileTypes: true })) {
+            const absolutePath = path.join(currentPath, entry.name);
+            const relativePath = relativeDirectory
+                ? path.join(relativeDirectory, entry.name)
+                : entry.name;
+
+            if (entry.isDirectory()) {
+                walk(absolutePath, relativePath);
+            } else if (entry.isFile()) {
+                files.push({
+                    absolutePath,
+                    relativePath: relativePath.split(path.sep).join('/'),
+                    size: fs.statSync(absolutePath).size
+                });
+            }
+        }
+    }
+
+    walk(folderPath, '');
+    return files;
+}
+
+function previewFolder(ip, port, folderPath) {
+    if (!fs.existsSync(folderPath) || !fs.statSync(folderPath).isDirectory()) return;
+
+    const folderName = path.basename(folderPath);
+    const files = scanFolder(folderPath);
+    const previewId = `folder-${++folderPreviewCounter}`;
+
+    pendingFolders.set(previewId, { folderPath, folderName, files, ip, port });
+    win.webContents.send('folder-preview', {
+        previewId,
+        folderName,
+        files: files.map(file => ({ relativePath: file.relativePath, size: file.size }))
+    });
+}
+
+ipcMain.on('send-folder', async (event, ip, port) => {
+    if (!ip || !port) {
+        win.webContents.send('transfer-error', 'Select a device before choosing a folder');
+        return;
+    }
+
+    const result = await dialog.showOpenDialog({
+        properties: ['openDirectory']
+    });
+
+    if (!result.canceled && result.filePaths[0]) {
+        previewFolder(ip, port, result.filePaths[0]);
+    }
+});
+
+ipcMain.on('send-folder-confirm', (event, previewId, selectedRelativePaths) => {
+    const pending = pendingFolders.get(previewId);
+    if (!pending) return;
+
+    const selected = new Set(selectedRelativePaths);
+    pending.files
+        .filter(file => selected.has(file.relativePath))
+        .forEach(file => {
+            sendfile(pending.ip, pending.port, file.absolutePath, file.size, {
+                folderName: pending.folderName,
+                relativePath: file.relativePath
+            });
+        });
+
+    pendingFolders.delete(previewId);
+});
+
+ipcMain.on('dropped-files', (event, filepaths, ip, port) => {
     filepaths.forEach((filePath) => {
         const stats = fs.statSync(filePath);
-        const totalsize = stats.size;
+        if (stats.isDirectory()) {
+            previewFolder(ip, port, filePath);
+            return;
+        }
 
-        sendfile(ip, port, filePath, totalsize);
+        sendfile(ip, port, filePath, stats.size);
     });
 });
 

@@ -13,11 +13,21 @@ const historyCount = document.getElementById("historyCount");
 const manualIp = document.getElementById("manualIp");
 const manualPort = document.getElementById("manualPort");
 const connectManual = document.getElementById("connectManual");
+const sendFolder = document.getElementById("sendFolder");
+const folderModal = document.getElementById("folderModal");
+const folderModalTitle = document.getElementById("folderModalTitle");
+const folderTree = document.getElementById("folderTree");
+const folderFileCount = document.getElementById("folderFileCount");
+const selectAllFiles = document.getElementById("selectAllFiles");
+const closeFolderModal = document.getElementById("closeFolderModal");
+const cancelFolder = document.getElementById("cancelFolder");
+const sendSelectedFolder = document.getElementById("sendSelectedFolder");
 
 let devices = [];
 let discoveredIP = null;
 let discoveredPort = null;
 let historyItems = 0;
+let currentFolderPreview = null;
 
 ipcRenderer.on("my-port", (event, localPort, localIp) => {
     portElement.textContent = `${localIp}:${localPort}`;
@@ -70,12 +80,190 @@ function renderDevices() {
     });
 }
 
+sendFolder.addEventListener("click", () => {
+    if (!discoveredIP) {
+        status.textContent = "Select a device first";
+        return;
+    }
+    ipcRenderer.send("send-folder", discoveredIP, discoveredPort);
+});
+
 send.addEventListener("click", () => {
     if (!discoveredIP) {
         status.textContent = "Select a device first";
         return;
     }
     ipcRenderer.send("send-file", discoveredIP, discoveredPort);
+});
+
+function closeFolderPicker() {
+    folderModal.classList.remove("open");
+    folderModal.setAttribute("aria-hidden", "true");
+}
+
+function formatFileSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+
+function buildFolderNode(container, name, node) {
+    const folder = document.createElement("div");
+    folder.className = "tree-folder";
+
+    const header = document.createElement("div");
+    header.className = "tree-folder-header";
+    const folderCheck = document.createElement("input");
+    folderCheck.type = "checkbox";
+    folderCheck.checked = true;
+    folderCheck.className = "folder-checkbox";
+
+    const folderName = document.createElement("span");
+    folderName.textContent = name || "Root";
+    header.append(folderCheck, folderName);
+
+    const children = document.createElement("div");
+    children.className = "tree-children";
+
+    for (const [childName, childNode] of Object.entries(node.children || {}).sort()) {
+        buildFolderNode(children, childName, childNode);
+    }
+
+    for (const file of (node.files || []).sort((a, b) => a.relativePath.localeCompare(b.relativePath))) {
+        const row = document.createElement("div");
+        row.className = "tree-file";
+        const label = document.createElement("label");
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = true;
+        check.className = "file-checkbox";
+        check.dataset.relativePath = file.relativePath;
+        const text = document.createElement("span");
+        text.textContent = `${file.relativePath.split('/').pop()} — ${formatFileSize(file.size)}`;
+        label.append(check, text);
+        row.appendChild(label);
+        children.appendChild(row);
+    }
+
+    folderCheck.addEventListener("change", () => {
+        children.querySelectorAll("input[type='checkbox']").forEach(check => {
+            check.checked = folderCheck.checked;
+            check.indeterminate = false;
+        });
+        syncSelectAll();
+    });
+
+    children.querySelectorAll(".file-checkbox").forEach(check => {
+        check.addEventListener("change", () => updateFolderCheckboxes(folder));
+    });
+
+    folder.append(header, children);
+    container.appendChild(folder);
+}
+
+function updateFolderCheckboxes(folderElement) {
+    const folderChecks = Array.from(folderElement.querySelectorAll(".folder-checkbox"));
+    const fileChecks = Array.from(folderElement.querySelectorAll(".file-checkbox"));
+    const checkedCount = fileChecks.filter(check => check.checked).length;
+
+    for (const folderCheck of folderChecks) {
+        const directChildren = folderCheck.parentElement.nextElementSibling;
+        if (!directChildren) continue;
+        const nestedFiles = Array.from(directChildren.querySelectorAll(".file-checkbox"));
+        const nestedChecked = nestedFiles.filter(check => check.checked).length;
+        folderCheck.checked = nestedChecked === nestedFiles.length && nestedFiles.length > 0;
+        folderCheck.indeterminate = nestedChecked > 0 && nestedChecked < nestedFiles.length;
+    }
+
+    syncSelectAll();
+    void checkedCount;
+}
+
+function syncSelectAll() {
+    const fileChecks = Array.from(folderTree.querySelectorAll(".file-checkbox"));
+    const checkedCount = fileChecks.filter(check => check.checked).length;
+    selectAllFiles.checked = checkedCount === fileChecks.length && fileChecks.length > 0;
+    selectAllFiles.indeterminate = checkedCount > 0 && checkedCount < fileChecks.length;
+    folderFileCount.textContent = `${checkedCount} of ${fileChecks.length} files selected`;
+}
+
+ipcRenderer.on("folder-preview", (event, preview) => {
+    currentFolderPreview = preview;
+    folderModalTitle.textContent = preview.folderName;
+    folderTree.innerHTML = "";
+
+    const root = { children: {}, files: [] };
+    for (const file of preview.files) {
+        const parts = file.relativePath.split('/');
+        let node = root;
+        for (const part of parts.slice(0, -1)) {
+            node.children[part] ||= { children: {}, files: [] };
+            node = node.children[part];
+        }
+        node.files.push(file);
+    }
+
+    for (const [name, node] of Object.entries(root.children).sort()) {
+        buildFolderNode(folderTree, name, node);
+    }
+    for (const file of root.files) {
+        const row = document.createElement("div");
+        row.className = "tree-file";
+        const label = document.createElement("label");
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = true;
+        check.className = "file-checkbox";
+        check.dataset.relativePath = file.relativePath;
+        const text = document.createElement("span");
+        text.textContent = `${file.relativePath} — ${formatFileSize(file.size)}`;
+        label.append(check, text);
+        row.appendChild(label);
+        folderTree.appendChild(row);
+    }
+
+    folderTree.querySelectorAll(".file-checkbox").forEach(check => {
+        check.addEventListener("change", syncSelectAll);
+    });
+
+    selectAllFiles.checked = true;
+    selectAllFiles.indeterminate = false;
+    syncSelectAll();
+    folderModal.classList.add("open");
+    folderModal.setAttribute("aria-hidden", "false");
+});
+
+selectAllFiles.addEventListener("change", () => {
+    folderTree.querySelectorAll(".file-checkbox").forEach(check => {
+        check.checked = selectAllFiles.checked;
+    });
+    folderTree.querySelectorAll(".folder-checkbox").forEach(check => {
+        check.checked = selectAllFiles.checked;
+        check.indeterminate = false;
+    });
+    syncSelectAll();
+});
+
+sendSelectedFolder.addEventListener("click", () => {
+    if (!currentFolderPreview) return;
+    const selectedRelativePaths = Array.from(folderTree.querySelectorAll(".file-checkbox:checked"))
+        .map(check => check.dataset.relativePath);
+
+    if (selectedRelativePaths.length === 0) {
+        status.textContent = "Select at least one file";
+        return;
+    }
+
+    ipcRenderer.send("send-folder-confirm", currentFolderPreview.previewId, selectedRelativePaths);
+    status.textContent = `Sending ${selectedRelativePaths.length} selected files…`;
+    closeFolderPicker();
+});
+
+closeFolderModal.addEventListener("click", closeFolderPicker);
+cancelFolder.addEventListener("click", closeFolderPicker);
+folderModal.addEventListener("click", event => {
+    if (event.target === folderModal) closeFolderPicker();
 });
 
 ipcRenderer.on("progress", (event, value) => {

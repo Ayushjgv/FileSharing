@@ -52,7 +52,9 @@ button { border: 0; cursor: pointer; }
 .manual-form input:focus { border-color: var(--accent); }
 #manualIp { width: 150px; }
 #manualPort { width: 88px; }
-.manual-form button, #send { height: 38px; padding: 0 14px; border-radius: 8px; color: white; background: linear-gradient(135deg, var(--accent), #6d73df); font-weight: 700; }
+.manual-form button, #send, #sendSelectedFolder { height: 38px; padding: 0 14px; border-radius: 8px; color: white; background: linear-gradient(135deg, var(--accent), #6d73df); font-weight: 700; }
+.send-actions { display: flex; gap: 8px; }
+.send-actions .secondary-button { height: 38px; }
 .device-section { min-height: 0; display: flex; flex-direction: column; }
 .section-title { margin-bottom: 8px; font-size: 13px; font-weight: 700; }
 .device-count { color: var(--muted); font-size: 11px; font-weight: 500; }
@@ -75,4 +77,25 @@ button { border: 0; cursor: pointer; }
 #drop-area span { font-size: 11px; }
 .drop-icon { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; color: #c7d2fe; background: rgba(124, 140, 255, 0.12); font-size: 19px; }
 #drop-area.dragging { border-color: var(--accent); background: rgba(124, 140, 255, 0.08); }
+.modal-backdrop { position: fixed; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; padding: 24px; background: rgba(3, 7, 18, 0.72); backdrop-filter: blur(8px); }
+.modal-backdrop.open { display: flex; }
+.folder-modal { width: min(620px, 100%); max-height: min(680px, calc(100vh - 48px)); display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 16px; background: #111827; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45); }
+.folder-modal-header, .folder-modal-footer { display: flex; align-items: center; justify-content: space-between; }
+.folder-modal-header { padding: 18px 20px 12px; }
+.folder-modal-header h3 { margin: 4px 0 0; font-size: 17px; }
+.icon-button { width: 34px; height: 34px; border-radius: 50%; color: var(--muted); background: rgba(148, 163, 184, 0.1); font-size: 22px; }
+.folder-modal-tools { display: flex; align-items: center; justify-content: space-between; margin: 0 20px; padding: 10px 12px; border-radius: 8px; color: var(--muted); background: rgba(30, 41, 59, 0.65); font-size: 12px; }
+.folder-modal-tools label { color: var(--text); cursor: pointer; }
+.folder-modal-tools input, .folder-tree input { accent-color: var(--accent); }
+.folder-tree { min-height: 180px; overflow-y: auto; margin: 10px 20px; padding: 6px; border: 1px solid var(--border); border-radius: 10px; }
+.tree-folder { margin: 3px 0; }
+.tree-folder-header { display: flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 6px; border-radius: 7px; }
+.tree-folder-header:hover { background: rgba(148, 163, 184, 0.06); }
+.tree-folder-header span { font-size: 12px; font-weight: 700; }
+.tree-children { margin-left: 18px; padding-left: 10px; border-left: 1px solid var(--border); }
+.tree-file { display: flex; align-items: center; gap: 7px; min-height: 30px; padding: 3px 6px; font-size: 12px; }
+.tree-file label { min-width: 0; display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.tree-file label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-modal-footer { gap: 8px; padding: 12px 20px 18px; }
+.folder-modal-footer .secondary-button { height: 38px; }
 @media (max-width: 760px) { .app-shell { grid-template-columns: 210px minmax(0, 1fr); } .workspace { padding: 16px; } .manual-card { align-items: stretch; flex-direction: column; } .manual-form input { flex: 1; } }
