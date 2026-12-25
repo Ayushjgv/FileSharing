@@ -8,7 +8,9 @@
     "start": "electron .",
     "watch": "nodemon --exec electron .",
     "build": "electron-builder",
-    "build-win": "electron-builder --win"
+    "build:win": "electron-builder --win nsis",
+    "build:linux": "electron-builder --linux AppImage deb",
+    "build-win": "npm run build:win"
   },
   "keywords": [],
   "author": "",
@@ -17,6 +19,40 @@
   "dependencies": {
     "bonjour": "^3.5.0",
     "selfsigned": "^2.4.1"
+  },
+  "build": {
+    "appId": "com.ayushjgv.filesharing",
+    "productName": "FileSharing",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "**/*",
+      "!test/**",
+      "!dist/**",
+      "!release/**",
+      "!received_*"
+    ],
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "category": "Network",
+      "synopsis": "Share files with nearby PCs",
+      "description": "Encrypted local-network file sharing between PCs.",
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    }
   },
   "devDependencies": {
     "electron": "^40.2.1",

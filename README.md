@@ -21,3 +21,23 @@ npm install
 npm test
 npm start
 ```
+
+## Export installers
+
+Build the Windows installer on Windows:
+
+```powershell
+npm ci
+npm run build:win
+```
+
+This creates a Windows NSIS installer in `release/`. The installer is currently unsigned; Windows may show a SmartScreen warning until the executable is signed with a trusted code-signing certificate.
+
+Build Linux packages on Linux:
+
+```bash
+npm ci
+npm run build:linux
+```
+
+This creates `.AppImage` and `.deb` packages in `release/`. Linux packages must be built on a Linux host; electron-builder does not support building Linux targets directly from Windows. The **Build desktop apps** GitHub Actions workflow builds Windows and Linux packages on their respective runners. Run it from the Actions tab and download the `FileSharing-win` and `FileSharing-linux` artifacts from the completed workflow run.
