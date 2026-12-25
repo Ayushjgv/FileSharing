@@ -6,7 +6,7 @@ const bonjour = require('bonjour')();
 const net = require('net');
 const fs = require('fs');
 const path = require('path');
-const { create } = require('domain');
+const { randomUUID } = require('crypto');
 const PORT = process.env.PORT || (5000 + Math.floor(Math.random() * 1000));
 const os=require('os');
 
@@ -37,6 +37,7 @@ let pendingDevices = [];
 let windowReady = false;
 let pendingFolders = new Map();
 let folderPreviewCounter = 0;
+const incomingTransfers = new Map();
 
 
 
@@ -87,8 +88,8 @@ function connectclient(ip,port){
 const server = net.createServer((socket) => {
     let incoming = Buffer.alloc(0);
     let filestream = null;
-    let totalsize = 0;
-    let received = 0;
+    let metadata;
+    let transferState;
     let headerParsed = false;
 
     socket.on('data', (chunk) => {
@@ -100,58 +101,86 @@ const server = net.createServer((socket) => {
             const headerLength = incoming.readUInt32BE(0);
             if (incoming.length < 4 + headerLength) return;
 
-            let meta;
             try {
-                meta = JSON.parse(incoming.subarray(4, 4 + headerLength).toString());
+                metadata = JSON.parse(incoming.subarray(4, 4 + headerLength).toString());
             } catch (error) {
                 socket.destroy();
                 return;
             }
 
             headerParsed = true;
-            totalsize = meta.size;
-
             let destination;
-            if (typeof meta.folderName === 'string' && meta.folderName) {
-                const folderName = path.basename(meta.folderName).replace(/[^a-zA-Z0-9_. -]/g, '_');
-                const safeRelativePath = (meta.relativePath || meta.name)
+            if (typeof metadata.folderName === 'string' && metadata.folderName) {
+                const folderName = path.basename(metadata.folderName).replace(/[^a-zA-Z0-9_. -]/g, '_');
+                const safeRelativePath = (metadata.relativePath || metadata.name)
                     .replace(/\\/g, '/')
                     .split('/')
-                    .filter(part => part && part !== '..' && part !== '.')
+                    .filter(part => part && part !== '..' && part !== '.' && !part.includes(':'))
                     .join(path.sep);
                 destination = path.join(process.cwd(), `received_${folderName}`, safeRelativePath);
                 fs.mkdirSync(path.dirname(destination), { recursive: true });
             } else {
-                destination = path.join(process.cwd(), "received_" + path.basename(meta.name));
+                destination = path.join(process.cwd(), "received_" + path.basename(metadata.name));
             }
 
             filestream = fs.createWriteStream(destination);
-
-            win.webContents.send('history', {
-                name: meta.folderName ? `${meta.folderName}/${meta.relativePath || meta.name}` : meta.name,
-                size: meta.size
+            filestream.once('error', error => {
+                win.webContents.send('transfer-error', `Could not save received file: ${error.message}`);
+                socket.destroy();
+            });
+            const transferId = metadata.transferId;
+            transferState = incomingTransfers.get(transferId);
+            if (!transferState) {
+                transferState = {
+                    totalBytes: metadata.totalBytes || metadata.size,
+                    receivedBytes: 0,
+                    fileCount: metadata.fileCount || 1,
+                    completedFiles: 0
+                };
+                incomingTransfers.set(transferId, transferState);
+                win.webContents.send('transfer-start', {
+                    transferId,
+                    label: metadata.folderName || metadata.name,
+                    folderName: metadata.folderName || null,
+                    totalBytes: transferState.totalBytes,
+                    files: null
+                });
+            }
+            win.webContents.send('transfer-file', {
+                transferId,
+                relativePath: metadata.relativePath || metadata.name,
+                size: metadata.size
+            });
+            filestream.once('finish', () => {
+                transferState.completedFiles += 1;
+                if (transferState.completedFiles === transferState.fileCount) {
+                    win.webContents.send('transfer-complete', transferId);
+                    incomingTransfers.delete(transferId);
+                }
             });
             incoming = incoming.subarray(4 + headerLength);
         }
 
         if (headerParsed && incoming.length > 0) {
             filestream.write(incoming);
-            received += incoming.length;
-            win.webContents.send('progress', totalsize ? (received / totalsize) * 100 : 0);
+            transferState.receivedBytes += incoming.length;
+            win.webContents.send('transfer-progress', {
+                transferId: metadata.transferId,
+                transferredBytes: transferState.receivedBytes,
+                totalBytes: transferState.totalBytes
+            });
             incoming = Buffer.alloc(0);
         }
     });
 
     socket.on('end', () => {
-        if (filestream) {
-            filestream.end();
-            win.webContents.send('transfer-complete');
-        }
+        if (filestream) filestream.end();
     });
 
     socket.on('error', (error) => {
         win.webContents.send('transfer-error', `Transfer error: ${error.message}`);
     });
+
 });
 
 
@@ -161,39 +190,95 @@ server.listen(PORT,'0.0.0.0');
 
 //sendfile
 
-function sendfile(ip, port, filepath, totalsize, folderInfo = null) {
+function sendfile(ip, port, filepath, totalsize, transferInfo) {
     const client = new net.Socket();
     client.setNoDelay(true);
 
-    client.setTimeout(10000);
-    client.on('timeout', () => {
-        client.destroy(new Error('Connection timed out'));
+    return new Promise((resolve, reject) => {
+        let transferredBytes = 0;
+        let streamEnded = false;
+
+        client.connect(port, ip, () => {
+            const metadata = Buffer.from(JSON.stringify({
+                name: path.basename(filepath),
+                size: totalsize,
+                transferId: transferInfo.transferId,
+                totalBytes: transferInfo.totalBytes,
+                fileCount: transferInfo.fileCount,
+                folderName: transferInfo.folderName,
+                relativePath: transferInfo.relativePath
+            }));
+            const header = Buffer.alloc(4);
+            header.writeUInt32BE(metadata.length);
+
+            client.write(header);
+            client.write(metadata);
+
+            const readStream = fs.createReadStream(filepath, { highWaterMark: 1024 * 1024 });
+            readStream.on('data', chunk => {
+                transferredBytes += chunk.length;
+                win.webContents.send('transfer-progress', {
+                    transferId: transferInfo.transferId,
+                    transferredBytes: transferInfo.completedBytes + transferredBytes,
+                    totalBytes: transferInfo.totalBytes
+                });
+            });
+            readStream.on('error', error => client.destroy(error));
+            readStream.on('end', () => {
+                streamEnded = true;
+                client.end();
+            });
+            readStream.pipe(client, { end: false });
+        });
+
+        client.on('close', () => {
+            if (streamEnded) resolve();
+            else reject(new Error('Connection closed before file transfer completed'));
+        });
+
+        client.on('error', reject);
+    });
+}
+
+async function startTransfer(ip, port, files, folderName = null) {
+    if (files.length === 0) {
+        win.webContents.send('transfer-error', 'The selected folder contains no files');
+        return;
+    }
+
+    const transferId = randomUUID();
+    const totalBytes = files.reduce((total, file) => total + file.size, 0);
+    const transferInfo = {
+        transferId,
+        totalBytes,
+        fileCount: files.length,
+        folderName,
+        completedBytes: 0
+    };
+
+    win.webContents.send('transfer-start', {
+        transferId,
+        label: folderName || (files.length === 1 ? path.basename(files[0].absolutePath) : `${files.length} files`),
+        folderName,
+        totalBytes,
+        files: files.map(file => ({
+            relativePath: file.relativePath || path.basename(file.absolutePath),
+            size: file.size
+        }))
     });
 
-    client.connect(port, ip, () => {
-        const metadata = Buffer.from(JSON.stringify({
-            name: path.basename(filepath),
-            size: totalsize,
-            folderName: folderInfo ? folderInfo.folderName : null,
-            relativePath: folderInfo ? folderInfo.relativePath : null
-        }));
-        const header = Buffer.alloc(4);
-        header.writeUInt32BE(metadata.length);
-
-        client.write(header);
-        client.write(metadata);
-
-        const readStream = fs.createReadStream(filepath, { highWaterMark: 1024 * 1024 * 8 });
-        readStream.on('error', error => client.destroy(error));
-        readStream.on('end', () => client.end());
-        readStream.pipe(client, { end: false });
-
-        win.webContents.send('progress', 0);
-    });
-
-    client.on('error', (error) => {
-        win.webContents.send('transfer-error', `Could not connect: ${error.message}`);
-    });
+    try {
+        for (const file of files) {
+            await sendfile(ip, port, file.absolutePath, file.size, {
+                ...transferInfo,
+                relativePath: file.relativePath || path.basename(file.absolutePath)
+            });
+            transferInfo.completedBytes += file.size;
+        }
+        win.webContents.send('transfer-complete', transferId);
+    } catch (error) {
+        win.webContents.send('transfer-error', `Transfer failed: ${error.message}`);
+    }
 }
 
 
@@ -211,29 +296,13 @@ ipcMain.on('send-file',async (event,ip,port)=>{
         properties: ['openFile','multiSelections'],
     });
     
-    let stats;
-
-    // console.log(result.filePaths);
-
     if (!result.canceled) {
-        const FilePath = result.filePaths[0];
-        stats = fs.statSync(FilePath);
-        totalsize=stats.size;
-
-        result.filePaths.forEach((filePath)=>{
-            stats = fs.statSync(filePath);
-            totalsize=stats.size;
-            const filename = path.basename(filePath);
-            console.log(filename);
-            win.webContents.send('history', {
-                name: filename,
-                size:totalsize
-            });
-
-            sendfile(ip, port, filePath,totalsize);
-        });
-
-        // sendfile(ip, port, filePath,totalsize);
+        const files = result.filePaths.map(filePath => ({
+            absolutePath: filePath,
+            relativePath: path.basename(filePath),
+            size: fs.statSync(filePath).size
+        }));
+        startTransfer(ip, port, files);
     }
 });
 
@@ -299,28 +368,26 @@ ipcMain.on('send-folder-confirm', (event, previewId, selectedRelativePaths) => {
     if (!pending) return;
 
     const selected = new Set(selectedRelativePaths);
-    pending.files
-        .filter(file => selected.has(file.relativePath))
-        .forEach(file => {
-            sendfile(pending.ip, pending.port, file.absolutePath, file.size, {
-                folderName: pending.folderName,
-                relativePath: file.relativePath
-            });
-        });
-
+    const files = pending.files.filter(file => selected.has(file.relativePath));
+    startTransfer(pending.ip, pending.port, files, pending.folderName);
     pendingFolders.delete(previewId);
 });
 
 ipcMain.on('dropped-files', (event, filepaths, ip, port) => {
-    filepaths.forEach((filePath) => {
+    const files = [];
+    for (const filePath of filepaths) {
         const stats = fs.statSync(filePath);
         if (stats.isDirectory()) {
             previewFolder(ip, port, filePath);
-            return;
+        } else if (stats.isFile()) {
+            files.push({
+                absolutePath: filePath,
+                relativePath: path.basename(filePath),
+                size: stats.size
+            });
         }
-
-        sendfile(ip, port, filePath, stats.size);
-    });
+    }
+    if (files.length > 0) startTransfer(ip, port, files);
 });
 
 
