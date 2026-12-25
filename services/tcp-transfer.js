@@ -4,7 +4,7 @@ const net = require('net');
 const path = require('path');
 const tls = require('tls');
 
-const CHUNK_SIZE = 4 * 1024 * 1024;
+const CHUNK_SIZE = 8 * 1024 * 1024;
 const CHUNK_CONCURRENCY = 4;
 const MAX_CHUNK_RETRIES = 2;
 const MAX_METADATA_SIZE = 64 * 1024;
@@ -276,7 +276,10 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
     }
 
     return socket => {
-        let incoming = Buffer.alloc(0);
+        const incomingChunks = [];
+        let incomingBytes = 0;
+        let firstChunkOffset = 0;
+        let metadataLength = null;
         let metadata = null;
         let transfer = null;
         let file = null;
@@ -287,6 +290,38 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
             ? socket.remoteAddress.slice(7)
             : socket.remoteAddress;
 
+        function takeIncoming(length) {
+            if (incomingBytes < length) return null;
+            const firstChunk = incomingChunks[0];
+            const firstChunkLength = firstChunk.length - firstChunkOffset;
+            let result;
+            if (firstChunkLength >= length) {
+                result = firstChunk.subarray(firstChunkOffset, firstChunkOffset + length);
+                firstChunkOffset += length;
+                if (firstChunkOffset === firstChunk.length) {
+                    incomingChunks.shift();
+                    firstChunkOffset = 0;
+                }
+            } else {
+                result = Buffer.allocUnsafe(length);
+                let copied = 0;
+                while (copied < length) {
+                    const chunk = incomingChunks[0];
+                    const available = chunk.length - firstChunkOffset;
+                    const count = Math.min(available, length - copied);
+                    chunk.copy(result, copied, firstChunkOffset, firstChunkOffset + count);
+                    copied += count;
+                    firstChunkOffset += count;
+                    if (firstChunkOffset === chunk.length) {
+                        incomingChunks.shift();
+                        firstChunkOffset = 0;
+                    }
+                }
+            }
+            incomingBytes -= length;
+            return result;
+        }
+
         async function consume() {
             if (settled) return;
             if (processing) {
@@ -296,12 +331,15 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
             processing = true;
             try {
                 if (!metadata) {
-                    if (incoming.length < 4) return;
-                    const metadataLength = incoming.readUInt32BE(0);
-                    if (metadataLength > MAX_METADATA_SIZE) throw new Error('Transfer metadata is too large');
-                    if (incoming.length < metadataLength + 4) return;
-                    metadata = JSON.parse(incoming.subarray(4, metadataLength + 4).toString());
-                    incoming = incoming.subarray(metadataLength + 4);
+                    if (metadataLength === null) {
+                        const header = takeIncoming(4);
+                        if (!header) return;
+                        metadataLength = header.readUInt32BE(0);
+                        if (metadataLength > MAX_METADATA_SIZE) throw new Error('Transfer metadata is too large');
+                    }
+                    const metadataBuffer = takeIncoming(metadataLength);
+                    if (!metadataBuffer) return;
+                    metadata = JSON.parse(metadataBuffer.toString());
                     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
                         throw new Error('Invalid transfer metadata');
                     }
@@ -331,9 +369,10 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
                     file = getOrCreateFile(transfer, metadata);
                 }
                 const packetLength = metadata.payloadSize + 32;
-                if (incoming.length < packetLength) return;
-                const payload = incoming.subarray(0, metadata.payloadSize);
-                const checksum = incoming.subarray(metadata.payloadSize, packetLength);
+                const packet = takeIncoming(packetLength);
+                if (!packet) return;
+                const payload = packet.subarray(0, metadata.payloadSize);
+                const checksum = packet.subarray(metadata.payloadSize);
                 await processChunk(transfer, file, metadata, payload, checksum);
                 settled = true;
                 writeControlResponse(socket, { ok: true });
@@ -351,7 +390,8 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
 
         socket.on('data', chunk => {
             if (settled) return;
-            incoming = Buffer.concat([incoming, chunk]);
+            incomingChunks.push(chunk);
+            incomingBytes += chunk.length;
             void consume();
         });
         socket.on('error', error => {
