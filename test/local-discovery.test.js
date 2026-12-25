@@ -15,7 +15,7 @@ test('enumerates private subnet hosts without including local addresses', () => 
             family: 'IPv4',
             internal: false
         }],
-        tailscale: [{
+        vpn: [{
             address: '100.90.1.2',
             netmask: '255.255.255.0',
             family: 'IPv4',

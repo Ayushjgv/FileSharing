@@ -1,7 +1,7 @@
 {
   "name": "file_sharing",
   "version": "1.0.0",
-  "description": "Desktop file transfers over LAN and Tailscale",
+  "description": "Chunked TCP file transfers over a local network",
   "main": "main.js",
   "scripts": {
     "test": "node --test",

@@ -7,9 +7,7 @@
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-    <div class="app-viewport">
-        <div class="app-track" id="appTrack">
-            <main class="app-shell">
+    <main class="app-shell">
         <aside class="sidebar">
             <div class="brand">
                 <div class="brand-icon">⇄</div>
@@ -75,100 +73,12 @@
             </section>
         </section>
             </main>
-
-            <main class="internet-shell" id="internetView" aria-hidden="true">
-                <aside class="internet-sidebar">
-                    <div class="brand">
-                        <div class="brand-icon">↗</div>
-                        <div><h1>AirDrop Local</h1><p>Internet sharing</p></div>
-                    </div>
-                    <div class="internet-profile glass-card">
-                        <span class="eyebrow">Tailnet identity</span>
-                        <strong id="internetHandle">Checking Tailscale…</strong>
-                        <span class="connection-state" id="tailscaleState"><i></i> Checking connection</span>
-                    </div>
-                    <div class="internet-side-note">
-                        <span class="eyebrow">Private by design</span>
-                        <p>Only online devices in your Tailscale tailnet are listed. The receiver must accept each transfer before files are sent.</p>
-                    </div>
-                </aside>
-
-                <section class="internet-workspace">
-                    <header class="internet-header">
-                        <div>
-                            <span class="eyebrow">Across networks</span>
-                            <h2>Send files across your tailnet</h2>
-                            <p>Find a Tailscale device by its name or tailnet IP. Both PCs must be online in the same tailnet.</p>
-                        </div>
-                    </header>
-
-                    <section class="internet-card glass-card">
-                        <div class="internet-card-heading">
-                            <div>
-                                <span class="eyebrow">Tailscale devices</span>
-                                <h3>Choose a recipient</h3>
-                            </div>
-                            <span class="internet-badge">Encrypted tailnet</span>
-                        </div>
-                        <div class="internet-search-row">
-                            <label class="sr-only" for="internetRecipient">Tailscale device name or IP</label>
-                            <span class="search-symbol" aria-hidden="true">⌕</span>
-                            <input id="internetRecipient" type="text" placeholder="Device name or 100.x tailnet IP">
-                            <button id="internetSearch" type="button">Refresh devices</button>
-                        </div>
-                        <div class="internet-empty-state" id="internetDirectoryState">
-                            <div class="internet-empty-icon" aria-hidden="true">◎</div>
-                            <strong id="internetDirectoryTitle">Check your Tailscale connection</strong>
-                            <p id="internetDirectoryMessage">Install Tailscale on both PCs and sign in to the same tailnet. Then refresh to find online devices.</p>
-                        </div>
-                        <div class="internet-peer-results" id="internetPeerResults"></div>
-                        <div class="internet-selected-peer" id="internetSelectedPeer" hidden>
-                            <div><span class="eyebrow">Selected recipient</span><strong id="internetSelectedName"></strong><span id="internetSelectedAddress"></span></div>
-                            <div class="internet-peer-actions">
-                                <button class="secondary-button" id="internetSendFolder" type="button">Choose folder</button>
-                                <button id="internetSendFiles" type="button">Choose files</button>
-                            </div>
-                        </div>
-                    </section>
-
-                    <section class="internet-bottom-grid">
-                        <article class="internet-card glass-card">
-                            <div class="internet-card-heading">
-                                <div><span class="eyebrow">Incoming</span><h3>Transfer requests</h3></div>
-                                <span class="count-pill" id="incomingRequestCount">0</span>
-                            </div>
-                            <div class="incoming-request-list" id="incomingRequestList">
-                                <div class="internet-empty-compact" id="incomingRequestEmpty">Incoming requests will appear here. Review and accept each transfer to begin.</div>
-                            </div>
-                        </article>
-                        <article class="internet-card glass-card">
-                            <div class="internet-card-heading">
-                                <div><span class="eyebrow">Activity</span><h3>Transfers</h3></div>
-                                <span class="connection-state"><i></i> Ready when you are</span>
-                            </div>
-                            <div class="internet-transfer-list" id="internetTransferList">
-                                <div class="internet-empty-compact" id="internetTransferEmpty">Multiple incoming and outgoing transfers can run at the same time.</div>
-                            </div>
-                        </article>
-                    </section>
-
-                    <aside class="tailnet-setup-note" role="note">
-                        <strong>Before connecting</strong>
-                        <span>Install and sign in to Tailscale on both PCs, join the same tailnet, and allow FileSharing through the OS firewall on port 47652. Transfers use the encrypted Tailscale network; receiver approval is required.</span>
-                    </aside>
-                </section>
-            </main>
-        </div>
-        <nav class="corner-controls" aria-label="View and appearance">
-            <button class="corner-button" id="modeToggle" type="button" aria-label="Switch to Internet sharing" title="Internet sharing">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"></path></svg>
-            </button>
+        <nav class="corner-controls" aria-label="Appearance">
             <button class="corner-button" id="themeToggle" type="button" aria-label="Switch to light theme" title="Switch theme">
                 <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path></svg>
                 <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5 8.5 8.5 0 1 0 20.5 15.5Z"></path></svg>
             </button>
         </nav>
-    </div>
 
     <div id="folderModal" class="modal-backdrop" aria-hidden="true">
         <section class="folder-modal" role="dialog" aria-modal="true" aria-labelledby="folderModalTitle">
@@ -228,7 +138,7 @@
                     <button id="openMobileHotspotSettings" class="secondary-button" type="button">Open Mobile hotspot settings</button>
                     <button id="openWifiSettings" class="secondary-button" type="button">Join Wi-Fi on this PC</button>
                 </div>
-                <p class="hotspot-note">Windows may not allow automatic hotspot creation on every Wi-Fi adapter. If it fails, use Mobile hotspot settings. Transfers use SHA-256 checksums and reject corrupted files.</p>
+                <p class="hotspot-note">Windows may not allow automatic hotspot creation on every Wi-Fi adapter. If it fails, use Mobile hotspot settings. Every TCP chunk is SHA-256 checked and retried if transfer fails.</p>
             </div>
         </section>
     </div>
