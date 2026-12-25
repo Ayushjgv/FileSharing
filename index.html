@@ -32,7 +32,10 @@
         <section class="workspace">
             <header class="topbar">
                 <div><span class="eyebrow">Network devices</span><h2>Available nearby</h2></div>
-                <button class="secondary-button" id="reload" type="button"><span>↻</span> Scan again</button>
+                <div class="topbar-actions">
+                    <button class="secondary-button" id="openPhoneShare" type="button">Share to phone</button>
+                    <button class="secondary-button" id="reload" type="button"><span>↻</span> Scan again</button>
+                </div>
             </header>
 
             <section class="manual-card">
@@ -102,6 +105,38 @@
                 <button id="closeLogsModal" class="icon-button" type="button" aria-label="Close">×</button>
             </header>
             <div id="transferLogsList" class="transfer-logs-list"></div>
+        </section>
+    </div>
+
+    <div id="phoneShareModal" class="modal-backdrop" aria-hidden="true">
+        <section class="folder-modal phone-share-modal" role="dialog" aria-modal="true" aria-labelledby="phoneShareTitle">
+            <header class="folder-modal-header">
+                <div>
+                    <span class="eyebrow">Hotspot / Wi-Fi sharing</span>
+                    <h3 id="phoneShareTitle">Share with a phone</h3>
+                </div>
+                <button id="closePhoneShare" class="icon-button" type="button" aria-label="Close">×</button>
+            </header>
+            <div class="phone-share-content">
+                <p id="hotspotStatus">Start this PC's hotspot or connect both devices to the same Wi-Fi network.</p>
+                <div id="hotspotCredentials" class="hotspot-credentials" hidden></div>
+                <div class="phone-share-actions">
+                    <button id="startHotspot" class="secondary-button" type="button">Try to start Windows hotspot</button>
+                    <button id="openHotspotSettings" class="secondary-button" type="button">Hotspot settings</button>
+                    <button id="selectPhoneFiles" type="button">Choose files</button>
+                    <button id="selectPhoneFolder" class="secondary-button" type="button">Choose folder</button>
+                </div>
+                <p class="phone-share-note">On the phone, connect to the same Wi-Fi/hotspot, then scan the QR code. Anyone with this link on that network can download these files. Downloads support HTTP range requests for resuming.</p>
+                <div id="phoneShareResult" class="phone-share-result" hidden>
+                    <img id="phoneShareQr" alt="QR code for the phone share link">
+                    <div class="phone-share-link">
+                        <strong>Scan or open this link on the phone</strong>
+                        <a id="phoneShareUrl" target="_blank" rel="noreferrer"></a>
+                    </div>
+                    <div id="phoneShareFilesList" class="phone-share-files"></div>
+                    <button id="stopPhoneShare" class="secondary-button" type="button">Stop sharing</button>
+                </div>
+            </div>
         </section>
     </div>
 
