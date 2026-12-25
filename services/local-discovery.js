@@ -1,4 +1,5 @@
 const net = require('net');
+const tls = require('tls');
 
 function ipv4ToNumber(address) {
     return address.split('.').reduce((value, octet) => ((value << 8) | Number(octet)) >>> 0, 0);
@@ -44,7 +45,12 @@ function getLocalSubnetHosts(networkInterfaces) {
 
 function probeLocalDevice(address, port, timeoutMs = 450) {
     return new Promise(resolve => {
-        const socket = net.createConnection({ host: address, port });
+        const socket = tls.connect({
+            host: address,
+            port,
+            minVersion: 'TLSv1.2',
+            rejectUnauthorized: false
+        });
         let response = Buffer.alloc(0);
         let settled = false;
 
@@ -56,7 +62,7 @@ function probeLocalDevice(address, port, timeoutMs = 450) {
         };
 
         socket.setTimeout(timeoutMs);
-        socket.once('connect', () => {
+        socket.once('secureConnect', () => {
             const request = Buffer.from(JSON.stringify({ control: 'discover' }));
             const header = Buffer.alloc(4);
             header.writeUInt32BE(request.length);

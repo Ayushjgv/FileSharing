@@ -85,6 +85,8 @@ button { border: 0; cursor: pointer; }
 #progress { display: block; width: 100%; height: 5px; margin: 12px 0 9px; border: 0; border-radius: 999px; overflow: hidden; opacity: 0.9; }
 #progress::-webkit-progress-bar { background: #263149; }
 #progress::-webkit-progress-value { background: linear-gradient(90deg, var(--accent), var(--green)); }
+.progress-meta { display: flex; justify-content: space-between; gap: 12px; margin: -3px 0 11px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.progress-meta span:last-child { text-align: right; }
 #drop-area { height: clamp(90px, 17vh, 145px); min-height: 90px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 1px dashed rgba(148, 163, 184, 0.28); border-radius: 10px; color: var(--muted); background: rgba(9, 13, 24, 0.42); transition: 150ms ease; }
 #drop-area strong { margin: 4px 0 2px; color: var(--text); }
 #drop-area span { font-size: 11px; }

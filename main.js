@@ -2,6 +2,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const bonjour = require('bonjour')();
 const net = require('net');
+const tls = require('tls');
 const fs = require('fs');
 const path = require('path');
 const { randomUUID, randomBytes } = require('crypto');
@@ -11,6 +12,7 @@ const os = require('os');
 const execFileAsync = promisify(execFile);
 const { discoverLocalDevices, probeLocalDevice } = require('./services/local-discovery');
 const { createTcpTransferHandler, sendFileChunks } = require('./services/tcp-transfer');
+const { loadOrCreateTlsCredentials } = require('./services/tls-credentials');
 
 const requestedPort = Number(process.env.PORT || 47652);
 if (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65535) {
@@ -117,12 +119,7 @@ async function tryStartHotspot() {
     }
 }
 
-const server = net.createServer({ allowHalfOpen: true }, createTcpTransferHandler({
-    deviceName,
-    getPort: () => PORT,
-    destinationRoot: process.cwd(),
-    onEvent: (channel, payload) => sendToRenderer(channel, payload)
-}));
+let server;
 
 function scanLocalDevices() {
     if (localServiceBrowser) return;
@@ -157,11 +154,28 @@ async function scanLocalNetwork() {
     }
 }
 
-function startTransferServer() {
+async function startTransferServer() {
+    try {
+        const credentials = await loadOrCreateTlsCredentials(app.getPath('userData'), deviceName);
+        server = tls.createServer({
+            ...credentials,
+            minVersion: 'TLSv1.2',
+            allowHalfOpen: true
+        }, createTcpTransferHandler({
+            deviceName,
+            getPort: () => PORT,
+            destinationRoot: process.cwd(),
+            onEvent: (channel, payload) => sendToRenderer(channel, payload)
+        }));
+    } catch (error) {
+        sendToRenderer('transfer-error', `Could not initialize TLS for file transfers: ${error.message}`);
+        return;
+    }
+
     const handleListenError = error => {
         if (error.code === 'EADDRINUSE' && !process.env.PORT && requestedPort !== 0) {
             PORT = 0;
-            startTransferServer();
+            void startTransferServer();
             return;
         }
         sendToRenderer('transfer-error', `Could not listen for transfers on port ${PORT}: ${error.message}`);
@@ -180,8 +194,6 @@ function startTransferServer() {
         sendToRenderer('my-port', PORT, getLanIp(), deviceName);
     });
 }
-
-startTransferServer();
 
 async function startTransfer(ip, port, files, folderName = null) {
     if (files.length === 0) {
@@ -479,7 +491,7 @@ const createWindow =()=>{
 }
 
 app.on('before-quit', () => {
-    if (server.listening) server.close();
+    if (server && server.listening) server.close();
     bonjour.destroy();
     if (hostedNetwork) {
         execFile('netsh', ['wlan', 'stop', 'hostednetwork'], { windowsHide: true }, error => {
@@ -488,4 +500,7 @@ app.on('before-quit', () => {
     }
 });
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+    createWindow();
+    void startTransferServer();
+});

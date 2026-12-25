@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+const tls = require('tls');
 
 const CHUNK_SIZE = 4 * 1024 * 1024;
 const CHUNK_CONCURRENCY = 4;
@@ -34,6 +35,12 @@ function isUuid(value) {
         && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value);
 }
 
+async function hashFile(filePath) {
+    const hash = crypto.createHash('sha256');
+    for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
+    return hash.digest('hex');
+}
+
 function validChunkMetadata(metadata) {
     if (metadata.control !== 'file-chunk'
         || !isUuid(metadata.transferId)
@@ -42,6 +49,8 @@ function validChunkMetadata(metadata) {
         || metadata.size < 0
         || !Number.isSafeInteger(metadata.totalBytes)
         || metadata.totalBytes < 0
+        || typeof metadata.fileChecksum !== 'string'
+        || !/^[\da-f]{64}$/i.test(metadata.fileChecksum)
         || !Number.isInteger(metadata.fileCount)
         || metadata.fileCount < 1
         || !Number.isInteger(metadata.chunkIndex)
@@ -107,6 +116,7 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
         if (file) {
             if (file.size !== metadata.size
                 || file.chunkCount !== metadata.chunkCount
+                || file.fileChecksum !== metadata.fileChecksum
                 || file.relativePath !== (metadata.relativePath || metadata.name)) {
                 throw new Error('File chunk metadata does not match earlier chunks');
             }
@@ -119,11 +129,13 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
             id: metadata.fileId,
             size: metadata.size,
             chunkCount: metadata.chunkCount,
+            fileChecksum: metadata.fileChecksum,
             relativePath: metadata.relativePath || metadata.name,
             destination,
             tempPath,
             receivedChunks: new Map(),
             fileHandlePromise: null,
+            handleClosed: false,
             finalized: false,
             failed: false,
             completionPromise: null
@@ -150,7 +162,7 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
         transfers.delete(transfer.transferId);
     }
 
-    async function finalizeFile(transfer, file) {
+    async function finalizeFile(transfer, file, finalChunkIndex, finalChunkSize) {
         if (file.finalized) return;
         if (file.completionPromise) return file.completionPromise;
 
@@ -158,6 +170,20 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
             const handle = await file.fileHandlePromise;
             await handle.truncate(file.size);
             await handle.close();
+            file.handleClosed = true;
+            const actualChecksum = await hashFile(file.tempPath);
+            if (actualChecksum !== file.fileChecksum) {
+                file.receivedChunks.delete(finalChunkIndex);
+                transfer.receivedBytes -= finalChunkSize;
+                file.fileHandlePromise = fs.promises.open(file.tempPath, 'r+');
+                file.handleClosed = false;
+                emit('transfer-progress', {
+                    transferId: transfer.transferId,
+                    transferredBytes: transfer.receivedBytes,
+                    totalBytes: transfer.totalBytes
+                });
+                throw new Error(`File ${file.relativePath} failed its SHA-256 integrity check`);
+            }
             await fs.promises.rm(file.destination, { force: true });
             await fs.promises.rename(file.tempPath, file.destination);
             file.finalized = true;
@@ -169,7 +195,12 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
             });
             completeTransferIfReady(transfer);
         })();
-        return file.completionPromise;
+        try {
+            return await file.completionPromise;
+        } catch (error) {
+            file.completionPromise = null;
+            throw error;
+        }
     }
 
     async function failFile(transfer, file, error) {
@@ -177,10 +208,11 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
         file.failed = true;
         transfer.failedFiles += 1;
         transfer.completedFiles += 1;
-        if (file.fileHandlePromise) {
+        if (file.fileHandlePromise && !file.handleClosed) {
             try {
                 const handle = await file.fileHandlePromise;
                 await handle.close();
+                file.handleClosed = true;
             } catch (cleanupError) {
                 if (cleanupError.code !== 'ENOENT') {
                     error = new Error(`${error.message}; could not close partial file: ${cleanupError.message}`);
@@ -225,7 +257,9 @@ function createTcpTransferHandler({ deviceName, getPort, destinationRoot = proce
             totalBytes: transfer.totalBytes
         });
 
-        if (file.receivedChunks.size === file.chunkCount) await finalizeFile(transfer, file);
+        if (file.receivedChunks.size === file.chunkCount) {
+            await finalizeFile(transfer, file, metadata.chunkIndex, payload.length);
+        }
     }
 
     async function handleFailure(metadata, senderIp) {
@@ -365,10 +399,15 @@ function receiveControlResponse(socket, timeoutMs = 120000) {
 
 function sendChunk(ip, port, metadata, payload, checksum) {
     return new Promise((resolve, reject) => {
-        const socket = net.createConnection({ host: ip, port });
+        const socket = tls.connect({
+            host: ip,
+            port,
+            minVersion: 'TLSv1.2',
+            rejectUnauthorized: false
+        });
         socket.setNoDelay(true);
         const response = receiveControlResponse(socket);
-        socket.once('connect', () => {
+        socket.once('secureConnect', () => {
             const metadataBuffer = Buffer.from(JSON.stringify(metadata));
             const data = Buffer.allocUnsafe(4 + metadataBuffer.length);
             data.writeUInt32BE(metadataBuffer.length, 0);
@@ -383,9 +422,14 @@ function sendChunk(ip, port, metadata, payload, checksum) {
 
 function sendFailure(ip, port, metadata, error) {
     return new Promise((resolve, reject) => {
-        const socket = net.createConnection({ host: ip, port });
+        const socket = tls.connect({
+            host: ip,
+            port,
+            minVersion: 'TLSv1.2',
+            rejectUnauthorized: false
+        });
         const response = receiveControlResponse(socket, 8000);
-        socket.once('connect', () => {
+        socket.once('secureConnect', () => {
             const payload = Buffer.from(JSON.stringify({
                 ...metadata,
                 control: 'file-failed',
@@ -408,6 +452,7 @@ async function sendFileChunks(ip, port, file, transferInfo, onProgress) {
         name: path.basename(file.absolutePath),
         relativePath: file.relativePath,
         size: file.size,
+        fileChecksum: null,
         totalBytes: transferInfo.totalBytes,
         fileCount: transferInfo.fileCount,
         folderName: transferInfo.folderName,
@@ -419,6 +464,7 @@ async function sendFileChunks(ip, port, file, transferInfo, onProgress) {
 
     let fileHandle;
     try {
+        baseMetadata.fileChecksum = await hashFile(file.absolutePath);
         fileHandle = await fs.promises.open(file.absolutePath, 'r');
         let nextChunk = 0;
         let transferError = null;
@@ -483,6 +529,7 @@ async function sendFileChunks(ip, port, file, transferInfo, onProgress) {
 module.exports = {
     CHUNK_SIZE,
     createTcpTransferHandler,
+    hashFile,
     sendFileChunks,
     validChunkMetadata
 };

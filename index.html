@@ -67,6 +67,10 @@
                     </div>
                 </div>
                 <progress id="progress" max="100" value="0"></progress>
+                <div class="progress-meta" aria-live="polite">
+                    <span id="progressPercent">0%</span>
+                    <span id="transferRate">Transfer rate appears here</span>
+                </div>
                 <div id="drop-area">
                     <div class="drop-icon">⇧</div><strong>Drop files here</strong><span>or click Choose file</span>
                 </div>
@@ -138,7 +142,7 @@
                     <button id="openMobileHotspotSettings" class="secondary-button" type="button">Open Mobile hotspot settings</button>
                     <button id="openWifiSettings" class="secondary-button" type="button">Join Wi-Fi on this PC</button>
                 </div>
-                <p class="hotspot-note">Windows may not allow automatic hotspot creation on every Wi-Fi adapter. If it fails, use Mobile hotspot settings. Every TCP chunk is SHA-256 checked and retried if transfer fails.</p>
+                <p class="hotspot-note">Windows may not allow automatic hotspot creation on every Wi-Fi adapter. If it fails, use Mobile hotspot settings. Transfers are TLS-encrypted and the receiver checks both chunk and whole-file SHA-256 checksums.</p>
             </div>
         </section>
     </div>

@@ -1,6 +1,8 @@
 const { ipcRenderer, webUtils } = require("electron");
 
 const progress = document.getElementById("progress");
+const progressPercent = document.getElementById("progressPercent");
+const transferRate = document.getElementById("transferRate");
 const status = document.getElementById("status");
 const send = document.getElementById("send");
 const deviceList = document.getElementById("deviceList");
@@ -46,6 +48,7 @@ let currentFolderPreview = null;
 let activeTransferId = null;
 const transferHistory = new Map();
 const transferLogs = new Map();
+const transferRates = new Map();
 let activeTransferDirection = "sent";
 
 function setTheme(theme) {
@@ -186,6 +189,12 @@ function formatFileSize(bytes) {
     return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
+function formatTransferRate(bytesPerSecond) {
+    const kilobitsPerSecond = (bytesPerSecond * 8) / 1000;
+    const megabitsPerSecond = kilobitsPerSecond / 1000;
+    return `${kilobitsPerSecond.toFixed(0)} kbps · ${megabitsPerSecond.toFixed(2)} Mbps`;
+}
+
 function addTransferHistory(transfer) {
     if (transferHistory.has(transfer.transferId)) return transferHistory.get(transfer.transferId);
 
@@ -277,7 +286,14 @@ ipcRenderer.on("transfer-start", (event, transfer) => {
     transferLogs.set(transfer.transferId, { ...transfer, files: logFiles });
     activeTransferId = transfer.transferId;
     activeTransferDirection = transfer.direction || "sent";
+    transferRates.set(transfer.transferId, {
+        lastBytes: 0,
+        lastAt: performance.now(),
+        bytesPerSecond: 0
+    });
     progress.value = 0;
+    progressPercent.textContent = "0%";
+    transferRate.textContent = "TLS encrypted · measuring rate…";
     status.textContent = `${activeTransferDirection === "received" ? "Receiving" : "Preparing"} ${transfer.label}…`;
 });
 
@@ -293,10 +309,28 @@ ipcRenderer.on("transfer-file", (event, file) => {
 
 ipcRenderer.on("transfer-progress", (event, update) => {
     if (activeTransferId !== update.transferId) return;
+    const now = performance.now();
+    const rate = transferRates.get(update.transferId) || {
+        lastBytes: update.transferredBytes,
+        lastAt: now,
+        bytesPerSecond: 0
+    };
+    const elapsedSeconds = (now - rate.lastAt) / 1000;
+    const transferredSinceUpdate = update.transferredBytes - rate.lastBytes;
+    if (elapsedSeconds > 0 && transferredSinceUpdate >= 0) {
+        rate.bytesPerSecond = transferredSinceUpdate / elapsedSeconds;
+    } else if (transferredSinceUpdate < 0) {
+        rate.bytesPerSecond = 0;
+    }
+    rate.lastBytes = update.transferredBytes;
+    rate.lastAt = now;
+    transferRates.set(update.transferId, rate);
     progress.value = update.totalBytes
         ? Math.min(100, (update.transferredBytes / update.totalBytes) * 100)
         : 0;
-    status.textContent = `${activeTransferDirection === "received" ? "Receiving" : "Sending"}: ${Math.floor(progress.value)}%`;
+    progressPercent.textContent = `${Math.floor(progress.value)}%`;
+    transferRate.textContent = `TLS · ${formatTransferRate(rate.bytesPerSecond)}`;
+    status.textContent = activeTransferDirection === "received" ? "Receiving files" : "Sending files";
 });
 
 ipcRenderer.on("transfer-file-result", (event, result) => {
@@ -323,11 +357,19 @@ ipcRenderer.on("transfer-complete", (event, completion) => {
         : completion;
     if (activeTransferId !== result.transferId) return;
     progress.value = 100;
+    progressPercent.textContent = "100%";
+    transferRate.textContent = result.failedCount
+        ? `${result.failedCount} file${result.failedCount === 1 ? "" : "s"} failed · see Logs`
+        : "TLS encrypted · SHA-256 verified";
     status.textContent = result.failedCount
         ? `Finished with ${result.failedCount} failed file${result.failedCount === 1 ? "" : "s"}`
         : "Transfer complete";
     setTimeout(() => {
-        if (activeTransferId === result.transferId) progress.value = 0;
+        if (activeTransferId === result.transferId) {
+            progress.value = 0;
+            progressPercent.textContent = "0%";
+            transferRate.textContent = "Transfer rate appears here";
+        }
     }, 1400);
 });
 

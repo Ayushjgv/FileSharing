@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const net = require('node:net');
+const tls = require('node:tls');
+const selfsigned = require('selfsigned');
 const {
     discoverLocalDevices,
     getLocalSubnetHosts,
@@ -46,7 +47,15 @@ test('ignores private subnets too large to scan safely', () => {
 });
 
 test('discovers only a FileSharing peer using its discovery response', async () => {
-    const peerServer = net.createServer(socket => {
+    const credentials = selfsigned.generate([{ name: 'commonName', value: 'vm-test' }], {
+        days: 1,
+        keySize: 2048
+    });
+    const peerServer = tls.createServer({
+        key: credentials.private,
+        cert: credentials.cert,
+        minVersion: 'TLSv1.2'
+    }, socket => {
         let request = Buffer.alloc(0);
         socket.on('data', chunk => {
             request = Buffer.concat([request, chunk]);

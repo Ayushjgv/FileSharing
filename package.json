@@ -15,7 +15,8 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "bonjour": "^3.5.0"
+    "bonjour": "^3.5.0",
+    "selfsigned": "^2.4.1"
   },
   "devDependencies": {
     "electron": "^40.2.1",

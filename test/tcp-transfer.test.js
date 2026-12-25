@@ -2,10 +2,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const net = require('node:net');
+const tls = require('node:tls');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
+const selfsigned = require('selfsigned');
 const {
     CHUNK_SIZE,
     createTcpTransferHandler,
@@ -14,7 +15,16 @@ const {
 } = require('../services/tcp-transfer');
 
 async function createReceiver(t, events, destinationRoot) {
-    const server = net.createServer({ allowHalfOpen: true }, createTcpTransferHandler({
+    const credentials = selfsigned.generate([{ name: 'commonName', value: 'receiver-test' }], {
+        days: 1,
+        keySize: 2048
+    });
+    const server = tls.createServer({
+        key: credentials.private,
+        cert: credentials.cert,
+        minVersion: 'TLSv1.2',
+        allowHalfOpen: true
+    }, createTcpTransferHandler({
         deviceName: 'receiver-test',
         getPort: () => server.address().port,
         destinationRoot,
@@ -28,12 +38,56 @@ async function createReceiver(t, events, destinationRoot) {
     return server.address().port;
 }
 
+function sendTlsMetadata(port, metadata, payload = null) {
+    return new Promise((resolve, reject) => {
+        const socket = tls.connect({
+            host: '127.0.0.1',
+            port,
+            minVersion: 'TLSv1.2',
+            rejectUnauthorized: false
+        });
+        let response = Buffer.alloc(0);
+        let settled = false;
+        const finish = (error, result) => {
+            if (settled) return;
+            settled = true;
+            socket.destroy();
+            if (error) reject(error);
+            else resolve(result);
+        };
+
+        socket.once('secureConnect', () => {
+            const metadataBuffer = Buffer.from(JSON.stringify(metadata));
+            const header = Buffer.alloc(4);
+            header.writeUInt32BE(metadataBuffer.length);
+            const parts = [header, metadataBuffer];
+            if (payload) {
+                parts.push(payload, crypto.createHash('sha256').update(payload).digest());
+            }
+            socket.end(Buffer.concat(parts));
+        });
+        socket.on('data', chunk => {
+            response = Buffer.concat([response, chunk]);
+            if (response.length < 4) return;
+            const length = response.readUInt32BE(0);
+            if (response.length < length + 4) return;
+            try {
+                finish(null, JSON.parse(response.subarray(4, length + 4).toString()));
+            } catch (error) {
+                finish(error);
+            }
+        });
+        socket.once('error', error => finish(error));
+    });
+}
+
 test('validates chunk offsets, sizes, and chunk counts', () => {
     const metadata = {
         control: 'file-chunk',
         transferId: crypto.randomUUID(),
         fileId: crypto.randomUUID(),
         size: CHUNK_SIZE + 3,
+        fileChecksum: 'a'.repeat(64),
         totalBytes: CHUNK_SIZE + 3,
         fileCount: 1,
         chunkSize: CHUNK_SIZE,
@@ -46,6 +100,43 @@ test('validates chunk offsets, sizes, and chunk counts', () => {
     assert.equal(validChunkMetadata(metadata), true);
     assert.equal(validChunkMetadata({ ...metadata, offset: 0 }), false);
     assert.equal(validChunkMetadata({ ...metadata, payloadSize: CHUNK_SIZE }), false);
+    assert.equal(validChunkMetadata({ ...metadata, fileChecksum: 'invalid' }), false);
+});
+
+test('rejects a file whose whole-file SHA-256 checksum does not match', async t => {
+    const destinationRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fileshare-checksum-destination-'));
+    t.after(() => fs.rmSync(destinationRoot, { recursive: true, force: true }));
+    const events = [];
+    const port = await createReceiver(t, events, destinationRoot);
+    const payload = crypto.randomBytes(2048);
+    const metadata = {
+        control: 'file-chunk',
+        transferId: crypto.randomUUID(),
+        fileId: crypto.randomUUID(),
+        name: 'tampered.bin',
+        relativePath: 'tampered.bin',
+        size: payload.length,
+        fileChecksum: '0'.repeat(64),
+        totalBytes: payload.length,
+        fileCount: 1,
+        chunkSize: CHUNK_SIZE,
+        chunkCount: 1,
+        chunkIndex: 0,
+        offset: 0,
+        payloadSize: payload.length
+    };
+
+    const result = await sendTlsMetadata(port, metadata, payload);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /SHA-256 integrity check/);
+    assert.equal(fs.existsSync(path.join(destinationRoot, 'received_tampered.bin')), false);
+
+    const cleanup = await sendTlsMetadata(port, {
+        ...metadata,
+        control: 'file-failed',
+        error: 'checksum test cleanup'
+    });
+    assert.equal(cleanup.ok, true);
 });
 
 test('transfers and verifies a file larger than one TCP chunk', async t => {
