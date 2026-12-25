@@ -1,159 +1,187 @@
-const { ipcRenderer } = require('electron');
-const progress = document.getElementById('progress');
+﻿const { ipcRenderer } = require("electron");
+
+const progress = document.getElementById("progress");
 const status = document.getElementById("status");
-const send = document.getElementById('send');
+const send = document.getElementById("send");
 const deviceList = document.getElementById("deviceList");
+const deviceCount = document.getElementById("deviceCount");
 const dropArea = document.getElementById("drop-area");
 const reload = document.getElementById("reload");
-const portElement = document.getElementById('port');
+const portElement = document.getElementById("port");
+const historyList = document.getElementById("historyList");
+const historyCount = document.getElementById("historyCount");
+const manualIp = document.getElementById("manualIp");
+const manualPort = document.getElementById("manualPort");
+const connectManual = document.getElementById("connectManual");
 
-
-let devices=[];
-
-
-//my port
-
-ipcRenderer.on('my-port',(event,Port,Ip)=>{
-    portElement.innerText = `${Ip}:${Port}`;
-});
-
-//send file
-
+let devices = [];
 let discoveredIP = null;
 let discoveredPort = null;
+let historyItems = 0;
 
-ipcRenderer.on('device-found', (e, ip, port) => {
-    discoveredIP = ip;
-    discoveredPort = port;
-    const device={
-        ip:ip,
-        port:port
-    }
-    devices.push(device);
-    renderlist();
+ipcRenderer.on("my-port", (event, localPort, localIp) => {
+    portElement.textContent = `${localIp}:${localPort}`;
 });
 
-//render devices
+ipcRenderer.on("device-found", (event, ip, port) => {
+    const exists = devices.some(device => device.ip === ip && device.port === port);
+    if (!exists) {
+        devices.push({ ip, port });
+        renderDevices();
+    }
+});
 
-function renderlist() {
-    // remove duplicates (ip + port)
-    const unique = [];
-    const map = new Set();
+function selectDevice(ip, port) {
+    discoveredIP = ip;
+    discoveredPort = port;
+    status.textContent = `${ip}:${port}`;
+    renderDevices();
+}
 
-    for (const d of devices) {
-        const key = `${d.ip}:${d.port}`;
-        if (!map.has(key)) {
-            map.add(key);
-            unique.push(d);
-        }
+function renderDevices() {
+    deviceList.innerHTML = "";
+    deviceCount.textContent = `${devices.length} found`;
+
+    if (devices.length === 0) {
+        deviceList.innerHTML = '<li class="empty-devices">No devices found. Try manual connection.</li>';
+        return;
     }
 
-    devices = unique;
-
-    // clear UI
-    deviceList.innerHTML = "";
-
-    devices.forEach((device, index) => {
+    devices.forEach((device) => {
         const li = document.createElement("li");
-        li.innerText = `${device.ip}:${device.port}`;
-        li.style.cursor = "pointer";
-        li.style.padding = "6px";
-        li.style.borderBottom = "1px solid #ccc";
+        li.className = "device-item";
+        if (device.ip === discoveredIP && device.port === discoveredPort) li.classList.add("selected");
 
-        li.onclick = () => {
-            discoveredIP = device.ip;
-            discoveredPort = device.port;
+        const avatar = document.createElement("div");
+        avatar.className = "device-avatar";
+        avatar.textContent = "D";
 
-            // highlight selection
-            [...deviceList.children].forEach(el => {
-                el.style.background = "";
-            });
-            li.style.background = "#d0ebff";
-            li.style.color="black";
+        const copy = document.createElement("div");
+        copy.className = "device-copy";
+        const name = document.createElement("strong");
+        name.textContent = `${device.ip}:${device.port}`;
+        const detail = document.createElement("span");
+        detail.textContent = device.manual ? "Manually connected" : "Local device";
+        copy.append(name, detail);
 
-            status.innerText = `Selected: ${device.ip}:${device.port}`;
-        };
-
+        li.append(avatar, copy);
+        li.onclick = () => selectDevice(device.ip, device.port);
         deviceList.appendChild(li);
     });
 }
 
-
-//send
-
-send.addEventListener('click', () => {
-    if(!discoveredIP) {
-        alert("No device found on network");
+send.addEventListener("click", () => {
+    if (!discoveredIP) {
+        status.textContent = "Select a device first";
         return;
     }
-
-    ipcRenderer.send('send-file', discoveredIP, discoveredPort);
+    ipcRenderer.send("send-file", discoveredIP, discoveredPort);
 });
 
+ipcRenderer.on("progress", (event, value) => {
+    progress.value = Math.min(100, Math.max(0, value));
+    status.textContent = `Transfer progress: ${Math.round(progress.value)}%`;
+});
 
+ipcRenderer.on("transfer-complete", () => {
+    progress.value = 100;
+    status.textContent = "Transfer complete";
+    setTimeout(() => { progress.value = 0; }, 1200);
+});
 
-//progress bar
-ipcRenderer.on('progress', (e, value) => {
-    progress.value = value;
-    status.innerText = "Sending: " + value + "%";
-
-})
-
-
-
-//drop area
-
-
+ipcRenderer.on("transfer-error", (event, message) => {
+    status.textContent = message;
+});
 
 dropArea.addEventListener("dragover", (event) => {
     event.preventDefault();
-    dropArea.style.borderColor = "green";
+    dropArea.classList.add("dragging");
 });
-
-dropArea.addEventListener("dragleave", () => {
-    dropArea.style.borderColor = "#888";
-});
-
+dropArea.addEventListener("dragleave", () => dropArea.classList.remove("dragging"));
 dropArea.addEventListener("drop", (event) => {
     event.preventDefault();
-    dropArea.style.borderColor = "#888";
-    let filePaths = [];
-    for (const file of event.dataTransfer.files) {
-        filePaths.push(file.path);
+    dropArea.classList.remove("dragging");
+
+    if (!discoveredIP) {
+        status.textContent = "Select a device first";
+        return;
     }
-    console.log("Dropped:", filePaths);
-    if (filePaths.length > 0) {
-        ipcRenderer.send('dropped-files', filePaths,discoveredIP,discoveredPort);
-    }
+
+    const filePaths = Array.from(event.dataTransfer.files).map(file => file.path).filter(Boolean);
+    if (filePaths.length > 0) ipcRenderer.send("dropped-files", filePaths, discoveredIP, discoveredPort);
 });
 
+dropArea.addEventListener("click", () => {
+    if (!discoveredIP) status.textContent = "Select a device first";
+    else ipcRenderer.send("send-file", discoveredIP, discoveredPort);
+});
 
-
-//reload
-
-reload.addEventListener('click',()=>{
-    devices=[];
-    renderlist();
+reload.addEventListener("click", () => {
+    devices = [];
+    discoveredIP = null;
+    discoveredPort = null;
+    status.textContent = "Scanning the network…";
+    renderDevices();
     ipcRenderer.send("reload-please");
 });
 
-ipcRenderer.on('no-device-found',(e)=>{
-    devices=[];
-    renderlist();
+ipcRenderer.on("no-device-found", () => {
+    devices = [];
+    renderDevices();
+    status.textContent = "No devices found";
 });
 
-
-//history
-
-ipcRenderer.on('history', (event, file) => {
-    const div = document.createElement('div');
-    div.innerText = `${file.name} (${(file.size/1024).toFixed(2)} KB)`;
-
-    document.querySelector('.left').appendChild(div);
+connectManual.addEventListener("click", () => {
+    const ip = manualIp.value.trim();
+    const port = Number(manualPort.value);
+    if (!ip || !port) {
+        status.textContent = "Enter an IP address and port";
+        return;
+    }
+    status.textContent = "Checking connection…";
+    ipcRenderer.send("connect-manual", ip, port);
 });
 
+manualPort.addEventListener("keydown", event => {
+    if (event.key === "Enter") connectManual.click();
+});
+manualIp.addEventListener("keydown", event => {
+    if (event.key === "Enter") connectManual.click();
+});
 
+ipcRenderer.on("manual-device", (event, ip, port) => {
+    const device = { ip, port, manual: true };
+    if (!devices.some(item => item.ip === ip && item.port === port)) devices.push(device);
+    selectDevice(ip, port);
+});
 
+ipcRenderer.on("manual-device-error", (event, message) => {
+    status.textContent = message;
+});
 
+ipcRenderer.on("history", (event, file) => {
+    const empty = historyList.querySelector(".empty-history");
+    if (empty) empty.remove();
 
+    const item = document.createElement("div");
+    item.className = "history-item";
 
+    const icon = document.createElement("div");
+    icon.className = "history-item-icon";
+    icon.textContent = "✓";
+
+    const copy = document.createElement("div");
+    copy.className = "history-item-copy";
+    const name = document.createElement("strong");
+    name.textContent = file.name;
+    const size = document.createElement("span");
+    size.textContent = `${(file.size / 1024).toFixed(2)} KB`;
+    copy.append(name, size);
+    item.append(icon, copy);
+    historyList.prepend(item);
+
+    historyItems += 1;
+    historyCount.textContent = String(historyItems);
+});
+
+renderDevices();

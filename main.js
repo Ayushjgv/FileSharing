@@ -12,6 +12,16 @@ const os=require('os');
 
 const devicename= os.hostname();
 
+function getLanIp() {
+    const interfaces = os.networkInterfaces();
+    for (const entries of Object.values(interfaces)) {
+        for (const entry of entries || []) {
+            if (entry.family === 'IPv4' && !entry.internal) return entry.address;
+        }
+    }
+    return '127.0.0.1';
+}
+
 
 
 let win;
@@ -40,12 +50,13 @@ bonjour.publish({
 
 bonjour.find({ type: "fileshare" }, (service) => {
     if (service.port === PORT){
-        const IP = service.addresses[0];
-        win.webContents.send('my-port',PORT,IP);
+        if (windowReady && win) {
+            win.webContents.send('my-port', PORT, getLanIp());
+        }
         return;
     }
 
-    const ip = service.addresses.find(a => net.isIPv4(a));
+    const ip = (service.addresses || []).find(a => net.isIPv4(a));
     if (!ip) return;
 
     const device = { ip, port: service.port };
@@ -69,42 +80,57 @@ function connectclient(ip,port){
 }
 
 
-//eastablish tcp server
+// establish TCP server
 
 const server = net.createServer((socket) => {
-
+    let incoming = Buffer.alloc(0);
     let filestream = null;
     let totalsize = 0;
     let received = 0;
-    let metadataBuffer = "";
+    let headerParsed = false;
 
-    socket.once('data', (data) => {
-        metadataBuffer += data.toString();
+    socket.on('data', (chunk) => {
+        incoming = Buffer.concat([incoming, chunk]);
 
-        const meta = JSON.parse(metadataBuffer);
+        if (!headerParsed) {
+            if (incoming.length < 4) return;
 
-        totalsize = meta.size;
+            const headerLength = incoming.readUInt32BE(0);
+            if (incoming.length < 4 + headerLength) return;
 
-        filestream = fs.createWriteStream("received_" + meta.name);
+            let meta;
+            try {
+                meta = JSON.parse(incoming.subarray(4, 4 + headerLength).toString());
+            } catch (error) {
+                socket.destroy();
+                return;
+            }
 
-        win.webContents.send('history', {
-            name: meta.name,
-            size: meta.size
-        });
+            headerParsed = true;
+            totalsize = meta.size;
+            filestream = fs.createWriteStream("received_" + meta.name);
 
-        socket.write("ready");
-        socket.pipe(filestream);
+            win.webContents.send('history', { name: meta.name, size: meta.size });
+            incoming = incoming.subarray(4 + headerLength);
+        }
 
-        socket.on('data', (chunk) => {
-            received += chunk.length;
-            const progress = (received / totalsize) * 100;
-
-            win.webContents.send('progress', progress);
-        });
+        if (headerParsed && incoming.length > 0) {
+            filestream.write(incoming);
+            received += incoming.length;
+            win.webContents.send('progress', totalsize ? (received / totalsize) * 100 : 0);
+            incoming = Buffer.alloc(0);
+        }
     });
 
     socket.on('end', () => {
-        if (filestream) filestream.end();
+        if (filestream) {
+            filestream.end();
+            win.webContents.send('transfer-complete');
+        }
+    });
+
+    socket.on('error', (error) => {
+        win.webContents.send('transfer-error', `Transfer error: ${error.message}`);
     });
 });
 
@@ -115,37 +141,36 @@ server.listen(PORT,'0.0.0.0');
 
 //sendfile
 
-function sendfile(ip,port,filepath,totalsize){
+function sendfile(ip, port, filepath, totalsize) {
     const client = new net.Socket();
     client.setNoDelay(true);
 
+    client.setTimeout(10000);
+    client.on('timeout', () => {
+        client.destroy(new Error('Connection timed out'));
+    });
+
     client.connect(port, ip, () => {
-        const filename = path.basename(filepath);
-
-        const metadata = JSON.stringify({
-            name: filename,
+        const metadata = Buffer.from(JSON.stringify({
+            name: path.basename(filepath),
             size: totalsize
-        });
+        }));
+        const header = Buffer.alloc(4);
+        header.writeUInt32BE(metadata.length);
 
+        client.write(header);
         client.write(metadata);
+
+        const readStream = fs.createReadStream(filepath, { highWaterMark: 1024 * 1024 * 8 });
+        readStream.on('error', error => client.destroy(error));
+        readStream.on('end', () => client.end());
+        readStream.pipe(client, { end: false });
+
+        win.webContents.send('progress', 0);
     });
 
-
-    client.on('data',(data)=>{
-        if(data.toString()==="ready"){
-            const readStream = fs.createReadStream(filepath,{
-                highWaterMark:1024*1024*8
-            });
-            readStream.pipe(client);
-            readStream.on('end',()=>{
-                client.end();
-            })
-        }
-    });
-
-
-    client.on('end',()=>{
-
+    client.on('error', (error) => {
+        win.webContents.send('transfer-error', `Could not connect: ${error.message}`);
     });
 }
 
@@ -203,12 +228,40 @@ ipcMain.on('dropped-files', (event, filepaths,ip,port) => {
 });
 
 
+ipcMain.on('connect-manual', (event, ip, requestedPort) => {
+    const port = Number(requestedPort);
+    if (!net.isIPv4(ip) || !Number.isInteger(port) || port < 1 || port > 65535) {
+        win.webContents.send('manual-device-error', 'Enter a valid IPv4 address and port');
+        return;
+    }
+
+    const probe = new net.Socket();
+    probe.setTimeout(2500);
+
+    probe.connect(port, ip, () => {
+        probe.destroy();
+        win.webContents.send('manual-device', ip, port);
+    });
+
+    probe.on('timeout', () => {
+        probe.destroy();
+        win.webContents.send('manual-device-error', 'Connection timed out');
+    });
+
+    probe.on('error', (error) => {
+        win.webContents.send('manual-device-error', `Could not reach ${ip}:${port} (${error.code || error.message})`);
+    });
+});
+
 ipcMain.on('reload-please',(event)=>{
     bonjour.find({ type: "fileshare" }, (service) => {
         if (service.port === PORT) return;
 
-        const ip = service.addresses.find(a => net.isIPv4(a));
-        if (!ip) win.webContents.send("no-device-found");
+        const ip = (service.addresses || []).find(a => net.isIPv4(a));
+        if (!ip) {
+            win.webContents.send("no-device-found");
+            return;
+        }
 
         const device = { ip, port: service.port };
 
@@ -228,8 +281,10 @@ ipcMain.on('reload-please',(event)=>{
 
 const createWindow =()=>{
     win = new BrowserWindow({
-        width:700,
+        width:950,
         height:700,
+        minWidth:760,
+        minHeight:620,
         webPreferences:{
             nodeIntegration:true,
             contextIsolation:false
@@ -240,6 +295,7 @@ const createWindow =()=>{
 
      win.webContents.on("did-finish-load", () => {
         windowReady = true;
+        win.webContents.send('my-port', PORT, getLanIp());
 
         // send buffered devices
         pendingDevices.forEach(d => {
