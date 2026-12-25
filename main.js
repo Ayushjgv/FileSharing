@@ -11,6 +11,7 @@ const dns = require('dns').promises;
 const os = require('os');
 const execFileAsync = promisify(execFile);
 const { listOnlinePeers } = require('./services/tailscale');
+const { discoverLocalDevices } = require('./services/local-discovery');
 
 const requestedPort = Number(process.env.PORT || 47652);
 if (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65535) {
@@ -295,6 +296,15 @@ const server = net.createServer((socket) => {
                 handleIncomingRequest(socket, metadata);
                 return;
             }
+            if (metadata.control === 'discover') {
+                respondToControl(socket, {
+                    ok: true,
+                    control: 'discover-response',
+                    name: deviceName,
+                    port: PORT
+                });
+                return;
+            }
             if (metadata.control === 'transfer-complete') {
                 const transfer = incomingTransfers.get(metadata.transferId);
                 if (transfer && !transfer.completionNotified) {
@@ -465,6 +475,26 @@ function scanLocalDevices() {
     });
 }
 
+async function scanLocalNetwork() {
+    try {
+        const peers = await discoverLocalDevices(os.networkInterfaces(), PORT);
+        for (const peer of peers) {
+            const sameComputer = peer.name === deviceName;
+            rememberDevice(
+                sameComputer ? '127.0.0.1' : peer.ip,
+                peer.port,
+                `${peer.name} - FileSharing ${peer.port}`,
+                'local',
+                sameComputer
+            );
+        }
+    } catch (error) {
+        sendToRenderer('transfer-error', `Could not scan the local network: ${error.message}`);
+    } finally {
+        sendToRenderer('local-scan-complete');
+    }
+}
+
 function startTransferServer() {
     const handleListenError = error => {
         if (error.code === 'EADDRINUSE' && !process.env.PORT && requestedPort !== 0) {
@@ -484,6 +514,7 @@ function startTransferServer() {
             port: PORT
         });
         scanLocalDevices();
+        scanLocalNetwork();
         sendToRenderer('my-port', PORT, getLanIp(), deviceName);
     });
 }
@@ -1014,17 +1045,13 @@ ipcMain.on('connect-manual', (event, ip, requestedPort) => {
     });
 });
 
-ipcMain.on('reload-please',(event)=>{
+ipcMain.on('reload-please', () => {
     for (const device of knownDevices.values()) {
         if (device.network === 'local') {
             sendToRenderer('device-found', device.ip, device.port, device.name);
         }
     }
-    setTimeout(() => {
-        if (![...knownDevices.values()].some(device => device.network === 'local')) {
-            sendToRenderer('no-device-found');
-        }
-    }, 1200);
+    scanLocalNetwork();
 });
 
 

@@ -830,10 +830,10 @@ reload.addEventListener("click", () => {
     ipcRenderer.send("reload-please");
 });
 
-ipcRenderer.on("no-device-found", () => {
+ipcRenderer.on("local-scan-complete", () => {
     if (devices.length === 0) {
         renderDevices();
-        status.textContent = "No devices found. Check that the other app is running.";
+        status.textContent = "No devices found. In VMware, use Bridged networking; otherwise connect by IP and port.";
     }
 });
 

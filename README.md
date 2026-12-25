@@ -22,6 +22,12 @@ When two app instances run on the same PC, the first uses port `47652` and later
 
 Device names are visible only to devices allowed by the tailnet's Tailscale access controls; there is no public device directory. Keep Tailscale ACLs restricted to trusted users and devices.
 
+## VMware networking
+
+VMware NAT and host-only adapters may block Bonjour/mDNS discovery or isolate the guest from other PCs. Local discovery also probes FileSharing on private IPv4 subnets; both PCs must run a version that supports this probe. For reliable access to other PCs on the LAN, set the VM network adapter to **Bridged** and allow inbound TCP port `47652` in the guest's firewall. If the VM uses a custom port, enter the other PC's IP address and port in the manual connection fields.
+
+For Internet sharing, install and sign in to Tailscale inside the VM as well as on the other PC, and ensure the Tailscale CLI is available to the app in the guest. Tailscale installed only on the host is not enough for the app running inside the VM to list tailnet devices.
+
 ## Development
 
 ```powershell
